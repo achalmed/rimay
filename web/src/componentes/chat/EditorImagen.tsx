@@ -226,7 +226,7 @@ export default function EditorImagen({ archivo, alCerrar, alGuardar }: { archivo
     <Dialog open={archivo !== null} onClose={alCerrar} fullScreen={celular} maxWidth="md" fullWidth PaperProps={{ sx: { bgcolor: '#1b1716', color: '#fff', height: celular ? '100dvh' : '85vh', display: 'flex' } }}>
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, px: 1, py: 0.5 }}>
         <IconButton aria-label="Cerrar" onClick={alCerrar} sx={{ color: '#fff' }}><CloseIcon /></IconButton>
-        <Typography sx={{ flex: 1, minWidth: 0, fontWeight: 600, fontSize: 15 }} noWrap>{archivo?.name ?? ''}</Typography>
+        <Typography sx={{ flex: 1, minWidth: 0, fontWeight: 600, fontSize: 16 }} noWrap>{archivo?.name ?? ''}</Typography>
         {!celular && herramientasEl}
         <Button variant="contained" size="small" onClick={() => void guardar()} disabled={guardando || !img} sx={{ ml: 1, flexShrink: 0 }}>
           {hayCambios ? 'Listo' : 'Sin cambios'}

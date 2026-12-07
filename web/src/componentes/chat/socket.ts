@@ -24,7 +24,7 @@ export const EVENTO_CHAT = 'qillqa:chat'
 export type Suceso =
   | { tipo: 'mensaje'; canal_id: number; mensaje: Mensaje }
   | { tipo: 'mensaje_editado'; canal_id: number; mensaje: Mensaje }
-  | { tipo: 'mensaje_eliminado'; canal_id: number; mensaje_id: number }
+  | { tipo: 'mensaje_eliminado'; canal_id: number; mensaje_id: number; sistema?: boolean }
   | { tipo: 'canal'; canal: Canal }
   | { tipo: 'escribiendo'; canal_id: number; usuario_id: number; nombre: string }
   /** Alguien reaccionó: el resumen trae `mia: false` para todos (se recalcula con `idDelToken`). */

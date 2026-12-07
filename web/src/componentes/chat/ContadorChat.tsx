@@ -37,10 +37,14 @@ function primeraPestana(mensajeId: number): boolean {
 
 const REFRESCAN = new Set(['mensaje', 'mensaje_eliminado', 'canal', 'leido', 'sondeo', 'conectado'])
 
+/** La última cuenta (2026-11-13): cada pantalla monta su barra y antes cada cambio de pantalla la pedía de nuevo; se
+ *  pinta la última al instante y se pregunta solo si tiene más de 15 s (los sucesos del socket la ponen al día). */
+let ULTIMA: { total: number; en: number } | null = null
+
 export default function ContadorChat() {
   const navegar = useNavigate()
   const invitado = localStorage.getItem('qillqa_rol') === 'invitado'
-  const [total, setTotal] = useState(0)
+  const [total, setTotal] = useState(() => ULTIMA?.total ?? 0)
   const temporizador = useRef<number | null>(null)
   useChatSocket()
   // El botón único del celular (src/actividad.ts).
@@ -49,7 +53,7 @@ export default function ContadorChat() {
 
   const cargar = useCallback(() => {
     if (invitado) return
-    api<{ total: number }>('/api/chat/no-leidos').then((r) => setTotal(r.total)).catch(() => {})
+    api<{ total: number }>('/api/chat/no-leidos').then((r) => { ULTIMA = { total: r.total, en: Date.now() }; setTotal(r.total) }).catch(() => {})
   }, [invitado])
 
   // Varios sucesos seguidos (una ráfaga de mensajes) piden la cuenta una sola vez.
@@ -83,7 +87,7 @@ export default function ContadorChat() {
   }, [invitado])
 
   useEffect(() => {
-    cargar()
+    if (!ULTIMA || Date.now() - ULTIMA.en > 15_000) cargar()
     window.addEventListener('focus', cargar)
     return () => {
       window.removeEventListener('focus', cargar)

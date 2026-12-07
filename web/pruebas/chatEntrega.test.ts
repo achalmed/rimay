@@ -47,19 +47,23 @@ test('secciones de temas en orden fijo, las propias después y Otros al final', 
     { canal: canal(2, 'general'), hijos: [] },
     { canal: canal(3, '', 0, 'Bancada'), hijos: [] },
     { canal: canal(4, ''), hijos: [] },
-    { canal: canal(5, 'documentos'), hijos: [] },
+    { canal: canal(5, 'seguimiento'), hijos: [] },
     { canal: canal(6, 'documentos-listos', 2), hijos: [] },
+    { canal: canal(7, 'borradores'), hijos: [] },
+    { canal: canal(8, 'recibidos-atendidos'), hijos: [] },
+    { canal: canal(9, 'recibidos'), hijos: [] },
   ]
   const g = agruparTemas(temas)
-  assert.deepEqual(g.map((x) => x.categoria), ['Equipo', 'Documentos', 'Prensa y medios', 'Bancada', OTROS_TEMAS])
-  // Dentro de la sección, lo que tiene algo sin leer va primero; la sección suma sus no leídos.
-  assert.deepEqual(g[1].temas.map((t) => t.canal.id), [6, 5])
-  assert.equal(g[1].noLeidos, 2)
+  assert.deepEqual(g.map((x) => x.categoria), ['Equipo', 'Mesa de Partes', 'Documentos', 'Prensa y medios', 'Bancada', OTROS_TEMAS])
+  // Dentro de la sección, el orden del flujo (2026-11-09); la sección suma sus no leídos.
+  assert.deepEqual(g[1].temas.map((t) => t.canal.id), [9, 8])
+  assert.deepEqual(g[2].temas.map((t) => t.canal.id), [7, 6, 5])
+  assert.equal(g[2].noLeidos, 2)
 })
 
 test('lo silenciado no suma y la categoría guardada manda sobre la de fábrica', () => {
   assert.equal(noLeidosDe({ canal: canal(1, 'x', 3, '', true), hijos: [{ id: 2, no_leidos: 2 }] }), 2)
   assert.equal(categoriaDe({ clave: 'prensa', categoria: 'Equipo' }), 'Equipo')
-  assert.equal(categoriaDe({ clave: 'recibidos' }), 'Documentos')
+  assert.equal(categoriaDe({ clave: 'recibidos' }), 'Mesa de Partes')
   assert.equal(categoriaDe({ clave: 'pl:3' }), OTROS_TEMAS)
 })

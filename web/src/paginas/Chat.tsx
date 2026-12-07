@@ -13,7 +13,13 @@
  *
  * En el celular, con el teclado abierto, la página se clava a la parte visible de la ventana
  * (`useVentanaVisible`: `window.visualViewport`), por encima de la barra superior: la cabecera
- * del canal queda arriba y la caja de escritura, justo sobre el teclado.
+ * del canal queda arriba y la caja de escritura, justo sobre el teclado. Desde el 2026-11-13 también
+ * en toda pantalla táctil (`pointer: coarse`: una tableta), no solo por el ancho del celular.
+ *
+ * En el celular, abrir una conversación desde la lista APILA una entrada del historial (las demás
+ * mudanzas de la consulta la reemplazan): el Atrás de Android vuelve a la lista de chats, como
+ * en WhatsApp, y la flecha de la cabecera hace lo mismo. Abrir un hilo, que en el celular reemplaza a
+ * la conversación, también apila (`?hilo=M`, 2026-11-13): Atrás cierra el hilo y la X lo desapila.
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
@@ -28,7 +34,7 @@ import { useTheme } from '@mui/material/styles'
 import ForumOutlinedIcon from '@mui/icons-material/ForumOutlined'
 import LinkIcon from '@mui/icons-material/Link'
 import OpenInNewIcon from '@mui/icons-material/OpenInNew'
-import { api, Marco, MapaLocal, PALETA } from '@qillqa/tiqsi'
+import { Desplazable, api, Marco, MapaLocal, PALETA } from '@qillqa/tiqsi'
 import { rutaVinculo } from '../componentes/chat/apoyo'
 import Conversacion from '../componentes/chat/Conversacion'
 import DialogoNuevoCanal from '../componentes/chat/DialogoNuevoCanal'
@@ -43,7 +49,7 @@ function PanelEntidad({ entidad, etiqueta }: { entidad: string; etiqueta?: strin
   const navegar = useNavigate()
   const ruta = rutaVinculo(entidad)
   return (
-    <Box sx={{ display: 'flex', flexDirection: 'column', minHeight: 0, height: '100%', overflow: 'auto', bgcolor: 'background.paper', p: 2, gap: 1.5 }}>
+    <Desplazable sx={{ height: '100%', bgcolor: 'background.paper' }} sxContenido={{ display: 'flex', flexDirection: 'column', p: 2, gap: 1.5 }}>
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
         <Chip size="small" variant="outlined" icon={<LinkIcon sx={{ fontSize: '15px !important' }} />} label={nombreEntidad(entidad, etiqueta)} sx={{ maxWidth: 220 }} />
         <Box sx={{ flex: 1 }} />
@@ -51,7 +57,7 @@ function PanelEntidad({ entidad, etiqueta }: { entidad: string; etiqueta?: strin
       </Box>
       <Typography variant="caption" color="text.secondary">Lo que se conversa aquí es sobre esta entidad; sus relaciones, debajo.</Typography>
       <MapaLocal foco={entidad} alto={320} />
-    </Box>
+    </Desplazable>
   )
 }
 
@@ -73,11 +79,14 @@ export default function Chat() {
   const ancha = useMediaQuery(tema.breakpoints.up('md'))
   const celular = useMediaQuery(tema.breakpoints.down('sm'))
   const muyAncha = useMediaQuery('(min-width:1440px)')
+  const tactil = useMediaQuery('(pointer: coarse)')
+  const navegar = useNavigate()
   const [consulta, setConsulta] = useSearchParams()
   const canalId = Number(consulta.get('canal') ?? '') || null
   const mensajeId = Number(consulta.get('mensaje') ?? '') || null
   const directoId = Number(consulta.get('directo') ?? '') || null
   const nuevo = consulta.get('nuevo') === '1'
+  const hiloEnUrl = consulta.get('hilo')
 
   const [canales, setCanales] = useState<Canal[] | null>(null)
   const [canalSuelto, setCanalSuelto] = useState<Canal | null>(null)
@@ -102,21 +111,23 @@ export default function Chat() {
     return () => window.removeEventListener('resize', medir)
   }, [ancha, celular])
 
-  // El teclado del celular: la página se clava a lo que se ve (ver `teclado.ts`).
-  const visible = useVentanaVisible(celular)
-  const conTeclado = Boolean(celular && visible?.teclado)
+  // El teclado del celular o de la tableta: la página se clava a lo que se ve (ver `teclado.ts`).
+  const conTecladoEnPantalla = celular || tactil
+  const visible = useVentanaVisible(conTecladoEnPantalla)
+  const conTeclado = Boolean(conTecladoEnPantalla && visible?.teclado)
   clavada.current = conTeclado
   useEffect(() => {
     if (conTeclado) window.scrollTo(0, 0)
   }, [conTeclado])
 
-  const poner = useCallback((cambios: Record<string, string>) => {
+  // `empujar`: apilar una entrada del historial en vez de reemplazar la actual (abrir desde la lista).
+  const poner = useCallback((cambios: Record<string, string>, empujar = false) => {
     const c = new URLSearchParams(consulta)
     for (const [k, v] of Object.entries(cambios)) {
       if (v) c.set(k, v)
       else c.delete(k)
     }
-    setConsulta(c, { replace: true })
+    setConsulta(c, { replace: !empujar })
   }, [consulta, setConsulta])
 
   const cargarCanales = useCallback(() => {
@@ -178,6 +189,38 @@ export default function Chat() {
 
   useEffect(() => setHilo(null), [canalId])
 
+  // El hilo en el celular reemplaza a la conversación: abrirlo apila `?hilo=M` (Atrás lo cierra) y su
+  // X desapila esa entrada, sin dejar duplicados; con dos columnas va al lado y no toca el historial.
+  const hiloEmpujado = useRef(false)
+  const abrirHilo = (m: Mensaje) => {
+    setHilo(m)
+    if (hiloEnUrl) poner({ hilo: String(m.id) })
+    else if (!ancha) {
+      hiloEmpujado.current = true
+      poner({ hilo: String(m.id) }, true)
+    }
+  }
+  const cerrarHilo = () => {
+    setHilo(null)
+    if (hiloEmpujado.current) {
+      hiloEmpujado.current = false
+      navegar(-1)
+    } else if (hiloEnUrl) poner({ hilo: '' })
+  }
+  // Atrás (o cualquier mudanza que quite `?hilo`) cierra el hilo que se abrió con él.
+  useEffect(() => {
+    if (hiloEnUrl) return
+    if (hiloEmpujado.current) {
+      hiloEmpujado.current = false
+      setHilo(null)
+    }
+  }, [hiloEnUrl])
+  // Un `?hilo` sin su hilo (la página recargada, un enlace copiado): se quita en vez de quedar de adorno.
+  useEffect(() => {
+    if (hiloEnUrl && !hilo) poner({ hilo: '' })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
   const canal = canales?.find((c) => c.id === canalId) ?? null
   // Un canal que no está en la lista (recién creado, un subtema): se pide aparte.
   useEffect(() => {
@@ -193,7 +236,25 @@ export default function Chat() {
   }, [canalId, canales, canal])
   const actual = canal ?? (canalSuelto?.id === canalId ? canalSuelto : null)
 
-  const abrirCanal = (id: number, mensaje?: number) => poner({ canal: String(id), mensaje: mensaje ? String(mensaje) : '' })
+  // En el celular, desde la lista se apila (Atrás vuelve a ella); con dos columnas, se reemplaza.
+  const empujado = useRef(false)
+  useEffect(() => {
+    if (!canalId && !directoId) empujado.current = false
+  }, [canalId, directoId])
+  const abrirDesdeLista = (cambios: Record<string, string>) => {
+    const empujar = !ancha && !canalId
+    if (empujar) empujado.current = true
+    poner(cambios, empujar)
+  }
+  const abrirCanal = (id: number, mensaje?: number) => abrirDesdeLista({ canal: String(id), mensaje: mensaje ? String(mensaje) : '' })
+  const abrirDirectoCon = (uid: number) => abrirDesdeLista({ directo: String(uid) })
+  /** De vuelta a la lista: si la conversación se apiló, se desapila (lo mismo que el Atrás del sistema). */
+  const volverALista = () => {
+    if (empujado.current) {
+      empujado.current = false
+      navegar(-1)
+    } else poner({ canal: '', mensaje: '' })
+  }
   const alCrear = (c: Canal) => {
     setDialogoNuevo(false)
     setCanalSuelto(c)
@@ -201,12 +262,12 @@ export default function Chat() {
     cargarCanales()
   }
   const alSalir = () => {
-    poner({ canal: '', mensaje: '' })
+    volverALista()
     setCanalSuelto(null)
     cargarCanales()
   }
 
-  const lista = <ListaCanales canales={canales} actual={canalId} equipo={equipo} miId={miId} alElegir={(id) => abrirCanal(id)} alNuevo={() => setDialogoNuevo(true)} alNotas={miId != null ? () => poner({ directo: String(miId) }) : undefined} alAbrirMensaje={abrirCanal} />
+  const lista = <ListaCanales canales={canales} actual={canalId} equipo={equipo} miId={miId} alElegir={(id) => abrirCanal(id)} alNuevo={() => setDialogoNuevo(true)} secundario={Boolean(actual)} alNotas={miId != null ? () => abrirDirectoCon(miId) : undefined} alAbrirMensaje={abrirCanal} alDirecto={abrirDirectoCon} />
   const conversacion = actual ? (
     <Conversacion
       key={actual.id}
@@ -215,10 +276,11 @@ export default function Chat() {
       miId={miId}
       esAdmin={esAdmin}
       destacado={mensajeId}
-      alAbrirHilo={setHilo}
-      alVolver={ancha ? undefined : () => poner({ canal: '', mensaje: '' })}
+      alAbrirHilo={abrirHilo}
+      alVolver={ancha ? undefined : volverALista}
       alCambiar={cargarCanales}
       alSalir={alSalir}
+      secundaria={Boolean(hilo)}
     />
   ) : (
     <Box sx={{ height: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', color: 'text.secondary', p: 4, textAlign: 'center' }}>
@@ -234,15 +296,21 @@ export default function Chat() {
       equipo={equipo}
       miId={miId}
       esAdmin={esAdmin}
-      alVolver={() => setHilo(null)}
+      alVolver={cerrarHilo}
       alCambiar={cargarCanales}
     />
   )
   const conEntidad = muyAncha && Boolean(actual?.entidad)
   const sinBarraInferior = celular && Boolean(canalId)
-  // Alto de la página: la ventana menos lo que queda arriba y la barra inferior; en el celular
-  // con la parte visible medida, esa medida manda; con el teclado abierto, se clava a ella.
-  const altoNormal = celular && visible ? `${Math.max(0, visible.alto - arriba - (sinBarraInferior ? 0 : 64))}px` : `calc(100dvh - ${arriba}px - ${celular && !sinBarraInferior ? 64 : 0}px)`
+  // Alto de la página: la ventana menos lo que queda arriba y la barra inferior (64 px más la franja
+  // segura del iPhone, como la dibuja el Marco); en el celular con la parte visible medida, esa medida
+  // manda; con el teclado abierto, se clava a ella.
+  // El alto de la barra inferior lo publica el Marco (`--qillqa-barra-inferior`): en el celular y, desde el 2026-11-13,
+  // también en la tableta táctil; con ratón o sin barra, 0.
+  const barraInferior = !sinBarraInferior ? 'var(--qillqa-barra-inferior, 0px)' : '0px'
+  const altoNormal = celular && visible
+    ? `max(0px, calc(${Math.max(0, visible.alto - arriba)}px - ${barraInferior}))`
+    : `calc(100dvh - ${arriba}px - ${barraInferior})`
   const marcoTeclado = conTeclado && visible ? { position: 'fixed' as const, top: visible.arriba, left: 0, right: 0, height: visible.alto, zIndex: (t: { zIndex: { appBar: number } }) => t.zIndex.appBar + 1, bgcolor: PALETA.fondo } : {}
 
   return (

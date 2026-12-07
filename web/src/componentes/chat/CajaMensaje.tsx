@@ -1,6 +1,8 @@
 /**
  * CAJA DE ESCRITURA (fase 8.3; como WhatsApp desde 2026-10-12, fase 9.4): un área que crece,
- * Enter envía y Shift+Enter salta de línea (en el celular, Enter también envía: es un chat).
+ * con teclado físico, Enter envía y Shift+Enter salta de línea; en una pantalla táctil
+ * (`pointer: coarse`, 2026-11-13, como WhatsApp) Enter salta de línea y se envía con el botón,
+ * que no le quita el foco al campo (el teclado del celular no parpadea al enviar).
  * Una `@` abre el autocompletado con el equipo (`/api/chat/equipo`, flechas y Enter o Tab
  * eligen). El clip abre un menú de dos opciones: «Foto o archivo» (el selector del
  * dispositivo, varios a la vez; se suben al instante con `alSubir`, sin pedir título) y
@@ -31,6 +33,7 @@ import Popper from '@mui/material/Popper'
 import TextField from '@mui/material/TextField'
 import Tooltip from '@mui/material/Tooltip'
 import Typography from '@mui/material/Typography'
+import useMediaQuery from '@mui/material/useMediaQuery'
 import AddIcon from '@mui/icons-material/Add'
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline'
 import FactCheckOutlinedIcon from '@mui/icons-material/FactCheckOutlined'
@@ -38,7 +41,7 @@ import LinkIcon from '@mui/icons-material/Link'
 import MicIcon from '@mui/icons-material/Mic'
 import PhotoCameraOutlinedIcon from '@mui/icons-material/PhotoCameraOutlined'
 import SendIcon from '@mui/icons-material/Send'
-import { PALETA, hayPieza, servicio } from '@qillqa/tiqsi'
+import { PALETA, Pieza, hayPieza, servicio } from '@qillqa/tiqsi'
 import DialogoReferencia, { type Referencia } from './DialogoReferencia'
 import { grabadoraDisponible, MAX_NOTA_MS, useGrabadora } from './grabadora'
 import type { Herramienta } from './HerramientasChat'
@@ -76,14 +79,32 @@ interface Props {
   alEnfocar?: () => void
   placeholder?: string
   autoFoco?: boolean
+  /** Con el hilo abierto al lado, la caja de la conversación cede el relleno a la del hilo (una acción rellena por
+   *  pantalla, 2026-11-14): su botón redondo va delineado. */
+  secundaria?: boolean
 }
 
 const BOTON_REDONDO = {
   mb: 0.25, width: 42, height: 42, bgcolor: 'primary.main', color: 'primary.contrastText', '&:hover': { bgcolor: 'primary.dark' },
   '&.Mui-disabled': { bgcolor: PALETA.superficieMedia, color: PALETA.apagado },
 } as const
+const BOTON_REDONDO_DELINEADO = {
+  ...BOTON_REDONDO, bgcolor: 'transparent', color: 'primary.main', border: 1, borderColor: PALETA.bordeFuerte,
+  '&:hover': { bgcolor: PALETA.velo },
+} as const
 
-export default function CajaMensaje({ equipo, alEnviar, alSubir, alHerramienta, subida, alEscribir, alEnfocar, placeholder = 'Escriba un mensaje', autoFoco }: Props) {
+/** Donde se toca con el dedo (celular, tableta, laptop táctil). */
+const TACTIL = '@media (pointer: coarse)'
+/** Los botones sobre la miniatura de una imagen por enviar: 26 px con ratón, 36 px con el dedo. */
+const BOTON_MINIATURA = {
+  position: 'absolute', p: 0.35, bgcolor: 'rgba(0,0,0,.55)', color: '#fff', '&:hover': { bgcolor: 'rgba(0,0,0,.75)' },
+  [TACTIL]: { width: 36, height: 36, '& svg': { fontSize: 20 } },
+} as const
+/** Que pulsar el botón no le quite el foco al campo: el teclado del celular se queda abierto. */
+const sinQuitarFoco = (e: React.SyntheticEvent) => e.preventDefault()
+
+export default function CajaMensaje({ equipo, alEnviar, alSubir, alHerramienta, subida, alEscribir, alEnfocar, placeholder = 'Escriba un mensaje', autoFoco, secundaria = false }: Props) {
+  const redondo = secundaria ? BOTON_REDONDO_DELINEADO : BOTON_REDONDO
   const [texto, setTexto] = useState('')
   const [adjuntos, setAdjuntos] = useState<Referencia[]>([])
   const [entidad, setEntidad] = useState<Referencia | null>(null)
@@ -91,6 +112,8 @@ export default function CajaMensaje({ equipo, alEnviar, alSubir, alHerramienta, 
   const [error, setError] = useState('')
   const [mencion, setMencion] = useState<{ inicio: number; consulta: string } | null>(null)
   const [indice, setIndice] = useState(0)
+  // En una pantalla táctil Enter es salto de línea y se envía con el botón (como WhatsApp).
+  const tactil = useMediaQuery('(pointer: coarse)')
   const [dialogo, setDialogo] = useState<'adjuntar' | 'vincular' | null>(null)
   const [menuMas, setMenuMas] = useState<HTMLElement | null>(null)
   const [nota, setNota] = useState('')
@@ -143,6 +166,12 @@ export default function CajaMensaje({ equipo, alEnviar, alSubir, alHerramienta, 
     if (lista.length === 0) return
     setPendientes((l) => [...l, ...lista.map((archivo) => ({ archivo, url: URL.createObjectURL(archivo) }))].slice(0, 10))
     setError('')
+  }
+  // Lo que Raphi devuelve (la foto comprimida, más chica, sin metadatos) toma el lugar de la imagen en la tira, antes de
+  // subirla: así se manda liviana (Raphi R6, 2026-10-27; «comprimir antes de enviar»).
+  const cambiarPendiente = (i: number) => async (resultado: Blob, nombre: string) => {
+    const archivo = new File([resultado], nombre, { type: resultado.type })
+    setPendientes((l) => l.map((p, k) => { if (k !== i) return p; URL.revokeObjectURL(p.url); return { archivo, url: URL.createObjectURL(archivo) } }))
   }
   const quitarPendiente = (i: number) => setPendientes((l) => { URL.revokeObjectURL(l[i]?.url ?? ''); return l.filter((_, k) => k !== i) })
   useEffect(() => () => pendientes.forEach((p) => URL.revokeObjectURL(p.url)), []) // eslint-disable-line react-hooks/exhaustive-deps
@@ -284,7 +313,7 @@ export default function CajaMensaje({ equipo, alEnviar, alSubir, alHerramienta, 
         return
       }
     }
-    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && !tactil) {
       e.preventDefault()
       void enviar()
     }
@@ -314,8 +343,14 @@ export default function CajaMensaje({ equipo, alEnviar, alSubir, alHerramienta, 
           {pendientes.map((p, i) => (
             <Box key={p.url} sx={{ position: 'relative', flex: '0 0 auto', width: 72, height: 72, borderRadius: 1.5, overflow: 'hidden', border: '1px solid', borderColor: 'divider', bgcolor: PALETA.fondo }}>
               <Box component="img" src={p.url} alt={p.archivo.name} onClick={() => setEditando(i)} sx={{ width: '100%', height: '100%', objectFit: 'cover', cursor: 'pointer', display: 'block' }} />
-              <IconButton size="small" aria-label="Anotar la imagen" onClick={() => setEditando(i)} sx={{ position: 'absolute', left: 2, bottom: 2, p: 0.35, bgcolor: 'rgba(0,0,0,.55)', color: '#fff', '&:hover': { bgcolor: 'rgba(0,0,0,.75)' } }}><EditOutlinedIcon sx={{ fontSize: 15 }} /></IconButton>
-              <IconButton size="small" aria-label="Quitar la imagen" onClick={() => quitarPendiente(i)} sx={{ position: 'absolute', right: 2, top: 2, p: 0.35, bgcolor: 'rgba(0,0,0,.55)', color: '#fff', '&:hover': { bgcolor: 'rgba(0,0,0,.75)' } }}><CloseIcon sx={{ fontSize: 15 }} /></IconButton>
+              <IconButton size="small" aria-label="Anotar la imagen" onClick={() => setEditando(i)} sx={{ ...BOTON_MINIATURA, left: 2, bottom: 2 }}><EditOutlinedIcon sx={{ fontSize: 15 }} /></IconButton>
+              {/* «Raphi ▸» sobre la imagen por enviar: comprimirla o achicarla antes de que suba (sin Raphi, no aparece). */}
+              <Box sx={{ position: 'absolute', right: 2, bottom: 2, borderRadius: 1, bgcolor: 'rgba(0,0,0,.55)', lineHeight: 0, '& .MuiIconButton-root': { p: 0.35 }, '& svg': { fontSize: 15 } }}>
+                <Pieza pieza="raphi.Acciones" variante="icono" color="#fff" nombre={p.archivo.name} archivo={async () => p.archivo}
+                  sugeridas={['comprimir_imagen', 'redimensionar_imagen', 'quitar_metadatos_archivo']}
+                  etiquetaGuardar="Mandar esta" guardar={cambiarPendiente(i)} />
+              </Box>
+              <IconButton size="small" aria-label="Quitar la imagen" onClick={() => quitarPendiente(i)} sx={{ ...BOTON_MINIATURA, right: 2, top: 2 }}><CloseIcon sx={{ fontSize: 15 }} /></IconButton>
             </Box>
           ))}
           <Typography variant="caption" sx={{ alignSelf: 'center', color: PALETA.textoTenue, pl: 0.5, flex: '0 0 auto' }}>{pendientes.length === 1 ? 'Toque para anotar · Enviar la manda' : `${pendientes.length} imágenes · toque una para anotar`}</Typography>
@@ -330,7 +365,7 @@ export default function CajaMensaje({ equipo, alEnviar, alSubir, alHerramienta, 
       {reconocido && !grabando && (
         <Box role="status" sx={{ display: 'flex', alignItems: 'center', gap: 0.75, mb: 0.75, px: 1, py: 0.5, borderRadius: 2, bgcolor: PALETA.guindaSuave, color: 'primary.main' }}>
           <FactCheckOutlinedIcon sx={{ fontSize: 17, flexShrink: 0 }} />
-          <Typography variant="caption" sx={{ fontSize: 12.5, fontWeight: 600, lineHeight: 1.3, minWidth: 0 }}>{reconocido.texto}</Typography>
+          <Typography variant="caption" sx={{ fontSize: 13, fontWeight: 600, lineHeight: 1.3, minWidth: 0 }}>{reconocido.texto}</Typography>
         </Box>
       )}
       {(adjuntos.length > 0 || entidad) && (
@@ -350,12 +385,12 @@ export default function CajaMensaje({ equipo, alEnviar, alSubir, alHerramienta, 
           </Tooltip>
           <Box sx={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 1, px: 1.5, py: 1, borderRadius: 3, bgcolor: PALETA.fondo }}>
             <Box sx={{ width: 10, height: 10, borderRadius: '50%', bgcolor: PALETA.error, flexShrink: 0, animation: 'latido 1.2s ease-in-out infinite', '@keyframes latido': { '0%, 100%': { opacity: 1 }, '50%': { opacity: 0.25 } } }} />
-            <Typography sx={{ fontSize: 15, fontVariantNumeric: 'tabular-nums', fontWeight: 600 }} aria-live="off">{duracionLegible(grabadora.ms)}</Typography>
-            <Typography noWrap sx={{ fontSize: 13.5, color: PALETA.textoTenue }}>{grabadora.estado === 'pidiendo' ? 'Abriendo el micrófono…' : 'Grabando nota de voz'}</Typography>
+            <Typography sx={{ fontSize: 16, fontVariantNumeric: 'tabular-nums', fontWeight: 600 }} aria-live="off">{duracionLegible(grabadora.ms)}</Typography>
+            <Typography noWrap sx={{ fontSize: 14, color: PALETA.textoTenue }}>{grabadora.estado === 'pidiendo' ? 'Abriendo el micrófono…' : 'Grabando nota de voz'}</Typography>
           </Box>
           <Tooltip title="Enviar la nota de voz">
             <span>
-              <IconButton aria-label="Enviar la nota de voz" disabled={grabadora.estado !== 'grabando'} onClick={() => void enviarNota()} sx={BOTON_REDONDO}>
+              <IconButton aria-label="Enviar la nota de voz" disabled={grabadora.estado !== 'grabando'} onClick={() => void enviarNota()} sx={redondo}>
                 <SendIcon sx={{ fontSize: 20, ml: 0.25 }} />
               </IconButton>
             </span>
@@ -388,19 +423,19 @@ export default function CajaMensaje({ equipo, alEnviar, alSubir, alHerramienta, 
           onPaste={alPegar}
           onFocus={alEnfocar}
           onClick={(e) => revisarMencion(texto, (e.target as HTMLTextAreaElement).selectionStart ?? texto.length)}
-          inputProps={{ 'aria-label': 'Mensaje', maxLength: 8000, enterKeyHint: 'send' }}
-          sx={{ '& textarea': { fontSize: { xs: 16, md: 14.5 }, lineHeight: 1.45 }, '& .MuiOutlinedInput-root': { py: 0.9, px: 1.75, borderRadius: 3, bgcolor: PALETA.fondo, '& fieldset': { borderColor: 'transparent' }, '&:hover fieldset': { borderColor: PALETA.borde }, '&.Mui-focused fieldset': { borderWidth: 1 } } }}
+          inputProps={{ 'aria-label': 'Mensaje', maxLength: 8000, enterKeyHint: tactil ? 'enter' : 'send' }}
+          sx={{ '& textarea': { fontSize: { xs: 16, md: 14 }, lineHeight: 1.45 }, '& .MuiOutlinedInput-root': { py: 0.9, px: 1.75, borderRadius: 3, bgcolor: PALETA.fondo, '& fieldset': { borderColor: 'transparent' }, '&:hover fieldset': { borderColor: PALETA.borde }, '&.Mui-focused fieldset': { borderWidth: 1 } } }}
         />
         {conMicrofono && vacia && !enviando ? (
           <Tooltip title="Grabar una nota de voz">
             <span>
-              <IconButton aria-label="Grabar una nota de voz" disabled={subiendo} onClick={() => void grabar()} sx={BOTON_REDONDO}><MicIcon sx={{ fontSize: 22 }} /></IconButton>
+              <IconButton aria-label="Grabar una nota de voz" disabled={subiendo} onClick={() => void grabar()} sx={redondo}><MicIcon sx={{ fontSize: 22 }} /></IconButton>
             </span>
           </Tooltip>
         ) : (
-          <Tooltip title="Enviar (Enter)">
+          <Tooltip title={tactil ? 'Enviar' : 'Enviar (Enter)'}>
             <span>
-              <IconButton aria-label="Enviar" disabled={!puedeEnviar} onClick={() => void enviar()} sx={BOTON_REDONDO}>
+              <IconButton aria-label="Enviar" disabled={!puedeEnviar} onPointerDown={sinQuitarFoco} onMouseDown={sinQuitarFoco} onClick={() => void enviar()} sx={redondo}>
                 <SendIcon sx={{ fontSize: 20, ml: 0.25 }} />
               </IconButton>
             </span>
@@ -413,7 +448,7 @@ export default function CajaMensaje({ equipo, alEnviar, alSubir, alHerramienta, 
       ) : nota ? (
         <Typography variant="caption" sx={{ display: 'block', mt: 0.5, px: 0.5, color: PALETA.textoTenue }}>{nota}</Typography>
       ) : (
-        <Typography variant="caption" color="text.secondary" sx={{ display: { xs: 'none', md: 'block' }, mt: 0.5, pl: 0.5 }}>Enter envía · Shift+Enter salta de línea · @ menciona · Ctrl+V pega una imagen</Typography>
+        <Typography variant="caption" color="text.secondary" sx={{ display: { xs: 'none', md: tactil ? 'none' : 'block' }, mt: 0.5, pl: 0.5 }}>Enter envía · Shift+Enter salta de línea · @ menciona · Ctrl+V pega una imagen</Typography>
       )}
 
       <input ref={selector} type="file" multiple hidden onChange={(e) => { void subir(e.target.files); e.target.value = '' }} />

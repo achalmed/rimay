@@ -43,7 +43,7 @@ import TimelineOutlinedIcon from '@mui/icons-material/TimelineOutlined'
 import ViewAgendaOutlinedIcon from '@mui/icons-material/ViewAgendaOutlined'
 import { PALETA } from '@qillqa/tiqsi'
 import { rutaVinculo } from './apoyo'
-import { horaDe, type Accion, type Mensaje, type Tarjeta } from './mensajes'
+import { claveAccion, horaDe, rotuloAccion, type Accion, type Mensaje, type Tarjeta } from './mensajes'
 
 const ICONOS: Record<string, [typeof InfoOutlinedIcon, string]> = {
   numerado: [ConfirmationNumberOutlinedIcon, PALETA.guinda],
@@ -106,11 +106,11 @@ export default function TarjetaSistema({ m, resaltado, hechas, alAccion, seguida
   }, [t.detalle, abierto])
 
   // UNA acción: la primera que el mensaje ofrece y sigue pendiente, o abrir lo vinculado.
-  const pendiente = m.acciones.map((a, i) => ({ a, clave: `${m.id}:${i}` })).find((x) => !hechas?.has(x.clave))
+  const pendiente = m.acciones.map((a, i) => ({ a, clave: claveAccion(m.id, a, i) })).find((x) => !hechas?.has(x.clave))
   const rutaEntidad = m.entidad ? rutaVinculo(m.entidad) : null
   const accion: { texto: string; ir: () => void | Promise<void> } | null = pendiente
     ? {
-        texto: pendiente.a.texto,
+        texto: rotuloAccion(pendiente.a),
         ir: async () => {
           const a = pendiente.a
           if (a.ruta) return navegar(a.ruta)
@@ -146,11 +146,11 @@ export default function TarjetaSistema({ m, resaltado, hechas, alAccion, seguida
       >
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.6 }}>
           <Icono sx={{ fontSize: 16, color }} />
-          <Typography component="span" sx={{ fontSize: 12.5, fontWeight: 650, color, letterSpacing: 0.1, flex: 1, minWidth: 0 }} noWrap>{t.que}</Typography>
+          <Typography component="span" sx={{ fontSize: 13, fontWeight: 600, color, letterSpacing: 0.1, flex: 1, minWidth: 0 }} noWrap>{t.que}</Typography>
           <Typography component="span" sx={{ fontSize: 11, color: PALETA.textoTenue, flexShrink: 0 }}>{horaDe(m.creado_en)}</Typography>
         </Box>
         {t.titulo && (
-          <Typography sx={{ fontSize: { xs: 15, md: 14.5 }, fontWeight: 700, lineHeight: 1.3, mt: 0.3, color: 'text.primary', overflowWrap: 'anywhere' }}>{t.titulo}</Typography>
+          <Typography sx={{ fontSize: { xs: 16, md: 14 }, fontWeight: 700, lineHeight: 1.3, mt: 0.3, color: 'text.primary', overflowWrap: 'anywhere' }}>{t.titulo}</Typography>
         )}
         {t.detalle && (
           <>
@@ -158,7 +158,7 @@ export default function TarjetaSistema({ m, resaltado, hechas, alAccion, seguida
               ref={detalle}
               component="div"
               sx={{
-                fontSize: { xs: 14, md: 13.5 }, lineHeight: 1.4, mt: 0.2, color: PALETA.textoSecundario, overflowWrap: 'anywhere',
+                fontSize: { xs: 14, md: 14 }, lineHeight: 1.4, mt: 0.2, color: PALETA.textoSecundario, overflowWrap: 'anywhere',
                 whiteSpace: t.icono === 'programacion' ? 'pre-line' : 'normal',
                 ...(abierto ? {} : { display: '-webkit-box', WebkitLineClamp: lineas, WebkitBoxOrient: 'vertical', overflow: 'hidden' }),
               }}
@@ -166,7 +166,7 @@ export default function TarjetaSistema({ m, resaltado, hechas, alAccion, seguida
               {t.detalle}
             </Typography>
             {(desborda || abierto) && (
-              <ButtonBase onClick={() => setAbierto((v) => !v)} sx={{ fontSize: 12.5, fontWeight: 600, color: 'primary.main', mt: 0.2, borderRadius: 1 }}>
+              <ButtonBase onClick={() => setAbierto((v) => !v)} sx={{ fontSize: 13, fontWeight: 600, color: 'primary.main', mt: 0.2, borderRadius: 1 }}>
                 {abierto ? 'ver menos' : 'ver más'}
               </ButtonBase>
             )}
@@ -178,7 +178,7 @@ export default function TarjetaSistema({ m, resaltado, hechas, alAccion, seguida
             <Typography sx={{ flex: 1, minWidth: 0, fontSize: 12, color: PALETA.textoTenue, lineHeight: 1.35 }}>{t.meta.join(' · ')}</Typography>
             {accion && (
               <Button size="small" disabled={ocupada || sinDestino} onClick={() => void accion.ir()} startIcon={ocupada ? <CircularProgress size={12} color="inherit" /> : undefined}
-                sx={{ textTransform: 'none', fontWeight: 650, fontSize: 13, minHeight: 32, px: 1.25, borderRadius: 999, flexShrink: 0 }}>
+                sx={{ textTransform: 'none', fontWeight: 600, fontSize: 13, minHeight: 32, px: 1.25, borderRadius: 999, flexShrink: 0 }}>
                 {accion.texto}
               </Button>
             )}

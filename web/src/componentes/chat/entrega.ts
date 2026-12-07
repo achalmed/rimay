@@ -74,17 +74,37 @@ export function fusionarLecturas(actuales: Lectura[], cambios: Lectura[]): Lectu
 // --- temas por sección (como los «topics» de un foro, sin copiar a nadie) -------------------------
 
 /** Las secciones en este orden; las que cree quien administra van después, por nombre, y al final «Otros temas». */
-export const ORDEN_CATEGORIAS = ['Equipo', 'Documentos', 'Agenda', 'Legislativo', 'Prensa y medios', 'Representación'] as const
+export const ORDEN_CATEGORIAS = ['Equipo', 'Mesa de Partes', 'Documentos', 'Agenda', 'Legislativo', 'Inteligencia Legislativa',
+  'Presupuesto y datos', 'Representación', 'Prensa y medios', 'Herramientas'] as const
 export const OTROS_TEMAS = 'Otros temas'
 
 // La misma tabla que `servicios/chat.py::CATEGORIA_FABRICA` (por si la API vieja no manda `categoria`).
 const CATEGORIA_FABRICA: Record<string, string> = {
   general: 'Equipo', atencion: 'Representación', representacion: 'Representación',
-  recibidos: 'Documentos', 'mesa-de-partes': 'Documentos', documentos: 'Documentos', 'documentos-listos': 'Documentos',
+  recibidos: 'Mesa de Partes', 'mesa-de-partes': 'Mesa de Partes', 'recibidos-atendidos': 'Mesa de Partes',
+  documentos: 'Documentos', 'documentos-listos': 'Documentos',
   'documentos-enviados': 'Documentos', seguimiento: 'Documentos', borradores: 'Documentos',
   agenda: 'Agenda', programacion: 'Agenda', reuniones: 'Agenda',
   proyectos: 'Legislativo', pleno: 'Legislativo', comisiones: 'Legislativo',
   prensa: 'Prensa y medios', noticias: 'Prensa y medios', fotos: 'Prensa y medios',
+}
+
+/** El orden de los temas de fábrica dentro de su sección: el del flujo (2026-11-09, Edison: «que los tópicos sigan un
+ *  flujo»): lo que llega de «por atender» a «atendidos»; lo que sale de «En revisión» a «En seguimiento». La misma lista
+ *  que `chat.py::ORDEN_TEMAS`. Lo que no está en ella va después, por actividad. */
+export const ORDEN_TEMAS = ['general', 'coordinacion', 'directorio', 'qillqa-novedades',
+  'recibidos', 'recibidos-region', 'recibidos-fisico', 'recibidos-congreso', 'recibidos-atendidos', 'atendidos-agendados', 'atendidos-conocimiento',
+  'borradores', 'documentos-listos', 'documentos-enviados', 'seguimiento', 'respuestas-congreso', 'respuestas-externas', 'respuestas-pedidos', 'documentos',
+  'programacion', 'agenda', 'solicitudes-reunion', 'reuniones', 'tareas', 'plazos',
+  'pleno', 'comisiones', 'proyectos', 'analisis-pl', 'bancada', 'grupo-parlamentario',
+  'inteligencia', 'normas-del-dia', 'congreso-proyectos', 'cuadernos', 'analisis-presupuestal', 'inversion-cui', 'observatorio',
+  'representacion', 'atencion', 'denuncias',
+  'noticias', 'noticias-nacionales', 'noticias-internacionales', 'prensa', 'prensa-disenos', 'prensa-videos', 'prensa-transmisiones', 'prensa-medios',
+  'fotos-oficiales', 'fotos', 'radio',
+  'herramientas-pdf', 'herramientas-descargas', 'herramientas-transcribir', 'herramientas-imagenes', 'consultas']
+const lugarEnElFlujo = (clave: string) => {
+  const i = ORDEN_TEMAS.indexOf(clave)
+  return i < 0 ? ORDEN_TEMAS.length : i
 }
 
 export function categoriaDe(c: { categoria?: string; clave: string }): string {
@@ -103,9 +123,9 @@ export function noLeidosDe(t: TemaMin): number {
 }
 
 /**
- * Los temas en sus secciones, en el orden fijo de arriba; dentro de cada una, primero lo que
- * tiene algo sin leer y luego el orden que trajo la API (por recencia). Cada sección dice cuánto
- * tiene sin leer (para mostrarlo con la sección plegada).
+ * Los temas en sus secciones, en el orden fijo de arriba; dentro de cada una, el orden del flujo
+ * (`ORDEN_TEMAS`, 2026-11-09; antes iba primero lo que tenía algo sin leer) y luego lo demás en el orden
+ * que trajo la API (por recencia). Cada sección dice cuánto tiene sin leer (para mostrarlo plegada).
  */
 export function agruparTemas<T extends TemaMin>(temas: T[]): { categoria: string; temas: T[]; noLeidos: number }[] {
   const por = new Map<string, T[]>()
@@ -117,7 +137,7 @@ export function agruparTemas<T extends TemaMin>(temas: T[]): { categoria: string
   const propias = [...por.keys()].filter((c) => !fijas.includes(c) && c !== OTROS_TEMAS).sort((a, b) => a.localeCompare(b, 'es'))
   const orden = [...fijas, ...propias, ...(por.has(OTROS_TEMAS) ? [OTROS_TEMAS] : [])]
   return orden.map((categoria) => {
-    const lista = por.get(categoria)!.slice().sort((a, b) => Number(noLeidosDe(b) > 0) - Number(noLeidosDe(a) > 0))
+    const lista = por.get(categoria)!.slice().sort((a, b) => lugarEnElFlujo(a.canal.clave) - lugarEnElFlujo(b.canal.clave))
     return { categoria, temas: lista, noLeidos: lista.reduce((s, t) => s + noLeidosDe(t), 0) }
   })
 }

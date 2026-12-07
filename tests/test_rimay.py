@@ -41,7 +41,8 @@ def test_el_contrato_del_chat_solo_ofrece_lo_suyo():
     from rimay import contrato as rimay_contrato
 
     c = rimay_contrato.CONVERSACIONES_V1
-    assert sorted(dir(c)) == ["actualizar", "acuse", "canal", "del_sistema", "publicar_sistema", "telegram", "telegram_activo"]
+    assert sorted(dir(c)) == ["actualizar", "acuse", "adjuntos_viejos", "archivos_huerfanos", "bot_comprobar", "bot_cuentas", "bot_estado", "bot_fijar_orden", "bot_ordenes",
+                              "bot_pausar", "bot_sincronizacion", "bot_temas", "canal", "contar_muestras", "del_sistema", "devolver_adjuntos", "mover", "publicar_sistema", "quitar_adjuntos", "retirar_de_flujo", "retirar_muestras", "telegram", "telegram_activo", "temas"]
     with pytest.raises(AttributeError):
         c.publicar   # lo de dentro (con su sesión) no es parte del contrato
 
@@ -101,3 +102,59 @@ def test_el_puente_de_telegram_registra_con_la_cuenta_de_identidad(monkeypatch):
     monkeypatch.setattr(telegram.config, "telegram_usuario", "")
     assert asyncio.run(telegram._usuario_bot()) == 3          # el primer administrador ACTIVO
     assert telegram.clasificar("oficio.pdf", False) == ""     # sin «registro.v1», el puente solo envía
+
+
+def test_lo_del_asistente_no_suena_ni_manda_push_a_los_demas(monkeypatch):
+    """Revisión del 2026-11-10: la respuesta del asistente en la web (y lo que se le pide) se publica con
+    `alertar=False`. En un directo, la otra persona no recibe sonido ni push con los recibidos de quien preguntó; el
+    segundo ✓ sí se marca. Con `alertar=True` (un mensaje de persona a persona), todo sigue como antes."""
+    from tiqsi import modulo
+
+    miembros = [NS(usuario_id=1, silenciado_hasta=None, ultimo_recibido_id=0, ultimo_leido_id=0, canal_id=4),
+                NS(usuario_id=2, silenciado_hasta=None, ultimo_recibido_id=0, ultimo_leido_id=0, canal_id=4)]
+
+    class _Sesion:
+        async def execute(self, _consulta):
+            return NS(scalars=lambda: NS(all=lambda: list(miembros)))
+
+    difundidos, programados = [], []
+
+    class _Push:
+        def sin_la_app_a_la_vista(self, ids):
+            return set(ids)
+
+        def carga(self, *a, **k):
+            return {"a": a}
+
+        def firma_acuse(self, *a):
+            return "f"
+
+        def programar(self, ids, datos, retraso=0):
+            programados.append(set(ids))
+
+    monkeypatch.setattr(chat.difusor, "conectados", lambda: {2})
+    monkeypatch.setattr(chat.difusor, "viendo", lambda _u, _c: False)
+    monkeypatch.setattr(chat.difusor, "publicar", lambda ids, carga: difundidos.append((set(ids), carga["tipo"])))
+    monkeypatch.setattr(chat, "lectura_dict", lambda mb: {"usuario_id": mb.usuario_id})
+    monkeypatch.setattr(modulo, "opcional", lambda nombre: _Push() if nombre == "push.v1" else None)
+    canal = NS(id=4, clase="directo", nombre="")
+    m = NS(id=90, autor_id=None, texto="Sus recibidos: 128, 129")
+
+    asyncio.run(chat.avisar(_Sesion(), canal, m, {1, 2}, set(), "Asistente", alertar=False))
+    assert [t for _, t in difundidos] == ["lecturas"] and not programados
+
+    difundidos.clear()
+    asyncio.run(chat.avisar(_Sesion(), canal, NS(id=91, autor_id=1, texto="hola"), {1, 2}, set(), "Ana"))
+    assert ({2}, "alerta") in difundidos and programados == [{2}]
+
+
+def test_contar_y_retirar_muestras_miran_lo_mismo():
+    """`contar_muestras` cuenta lo que `retirar_muestras` retiraría (2026-11-12), con la misma consulta."""
+    from sqlalchemy.dialects import postgresql
+
+    from rimay import contrato
+
+    todas = str(contrato._muestras("m1").compile(dialect=postgresql.dialect()))
+    de_temas = str(contrato._muestras("m1", ["recibidos"]).compile(dialect=postgresql.dialect()))
+    assert "tarjeta ->>" in todas and "eliminado_en IS NULL" in todas and "canales" not in todas
+    assert "canales" in de_temas and "clave IN" in de_temas

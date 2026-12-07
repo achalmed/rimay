@@ -20,8 +20,18 @@
  * 2026-10-18: el texto lleva el formato de WhatsApp y Telegram (`*negrita*`), y lo que el sistema
  * escribe como una persona (`tarjeta.estilo === 'mensaje'`: el recibido, la agenda, el estado del
  * expediente…) va en una burbuja ajena firmada por «Mesa de Partes», «Agenda»…, con «Abrir» y «Copiar».
+ *
+ * 2026-11-10: los botones del bot (`orden`: un atajo que envía la orden; `operacion`: Confirmar o
+ * Cancelar una escritura) van como botones de texto en una fila o, si son más de tres o no caben,
+ * en una lista vertical, con 40 px de alto en el celular (`disposicionAcciones` de `mensajes.ts`).
+ *
+ * 2026-11-13: la burbuja va memoizada (`memo`): sus manejadores reciben el mensaje (`alResponder(m)`…)
+ * para que quien la pinta pase las mismas funciones a todas (estables, `Conversacion.tsx`) y escribir,
+ * «está escribiendo…» o un mensaje nuevo no vuelvan a pintar toda la conversación. Los botones que
+ * aparecen al pasar el ratón no reciben toques mientras están ocultos (en una laptop táctil, un toque
+ * caía en «Eliminar» sin verlo).
  */
-import { useRef, useState } from 'react'
+import { memo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import Box from '@mui/material/Box'
 import Button from '@mui/material/Button'
@@ -52,7 +62,8 @@ import TarjetaSistema, { AvatarSistema, colorDeIcono, tieneTarjeta } from './Tar
 import type { EstadoEntrega } from './entrega'
 import AvatarPersona from './Avatar'
 import {
-  bloqueLargo, colorDePersona, EMOJIS, esMensajeHumano, fragmento, horaDe, lineasOrdenadas, nombreEntidad, partirBloque, plural, tituloBloque, trozosConFormato,
+  bloqueLargo, claveAccion, colorDePersona, disposicionAcciones, EMOJIS, esMensajeHumano, fragmento, horaDe, lineasOrdenadas, nombreEntidad, partirBloque, pesoAccion, plural,
+  rotuloAccion, tituloBloque, trozosConFormato,
   type Accion, type Mensaje,
 } from './mensajes'
 
@@ -71,22 +82,23 @@ interface Props {
   citado?: Mensaje | null
   /** Claves `${mensaje}:${índice}` de las acciones ya ejecutadas. */
   hechas?: ReadonlySet<string>
-  alResponder?: () => void
+  // Los manejadores reciben el mensaje: así quien pinta pasa la MISMA función a todas las burbujas (memo).
+  alResponder?: (m: Mensaje) => void
   /** «Responder» cita en la misma conversación (directos) en vez de abrir un hilo. */
   cita?: boolean
-  alEditar?: () => void
-  alEliminar?: () => void
-  alReaccionar?: (emoji: string) => void
+  alEditar?: (m: Mensaje) => void
+  alEliminar?: (m: Mensaje) => void
+  alReaccionar?: (m: Mensaje, emoji: string) => void
   alAccion?: (a: Accion, clave: string) => Promise<void>
   alFallar: (texto: string) => void
   /** Encuesta (fase 9.6): votar una opción y cerrarla (autor o quien administra). */
-  alVotar?: (opcion: number) => Promise<void>
-  alCerrarEncuesta?: () => Promise<void>
+  alVotar?: (m: Mensaje, opcion: number) => Promise<void>
+  alCerrarEncuesta?: (m: Mensaje) => Promise<void>
   puedeCerrarEncuesta?: boolean
   /** Marca de entrega de un mensaje propio (2026-10-13). */
   entrega?: EstadoEntrega
   /** «Info» del mensaje propio: quién lo recibió y quién lo leyó. */
-  alInfo?: () => void
+  alInfo?: (m: Mensaje) => void
   /** El anterior también es del sistema (las tarjetas seguidas van más juntas). */
   seguidaSistema?: boolean
 }
@@ -98,7 +110,7 @@ const ROTULO_ENTREGA: Record<EstadoEntrega, string> = { pendiente: 'Pendiente de
 
 /** ✓ enviado · ✓✓ recibido · ✓✓ en color leído · reloj pendiente (como en WhatsApp, con la paleta de Qillqa). */
 export function MarcaEntrega({ estado }: { estado: EstadoEntrega }) {
-  const sx = { fontSize: 15, verticalAlign: '-3px', ml: 0.4, color: estado === 'leido' ? PALETA.info : PALETA.textoTenue }
+  const sx = { fontSize: 16, verticalAlign: '-3px', ml: 0.4, color: estado === 'leido' ? PALETA.info : PALETA.textoTenue }
   const Icono = estado === 'pendiente' ? ScheduleIcon : estado === 'enviado' ? DoneIcon : DoneAllIcon
   return <Icono sx={estado === 'pendiente' ? { ...sx, fontSize: 13, verticalAlign: '-2px' } : sx} aria-label={ROTULO_ENTREGA[estado]} titleAccess={ROTULO_ENTREGA[estado]} />
 }
@@ -137,7 +149,8 @@ function Trozos({ texto, cuentas }: { texto: string; cuentas: string[] }) {
             {x.texto}
           </Box>
         ) : x.mencion ? <Box key={i} component="span" sx={{ fontWeight: x.negrita ? 700 : 600, color: 'primary.main' }}>{x.texto}</Box>
-          : x.negrita ? <Box key={i} component="strong" sx={{ fontWeight: 700 }}>{x.texto}</Box> : <span key={i}>{x.texto}</span>,
+          : x.negrita ? <Box key={i} component="strong" sx={{ fontWeight: 700, fontStyle: x.cursiva ? 'italic' : undefined }}>{x.texto}</Box>
+          : x.cursiva ? <Box key={i} component="em">{x.texto}</Box> : <span key={i}>{x.texto}</span>,
       )}
     </>
   )
@@ -152,7 +165,7 @@ function Texto({ texto, cuentas, tenue, pie, abierto, alAlternar }: { texto: str
   const largo = bloqueLargo(bloque)
   const parrafo = (t: string, conPie: boolean) =>
     t || conPie ? (
-      <Typography variant="body2" component="div" sx={{ ...PARRAFO, fontSize: { xs: 15, md: 14 }, color: tenue ? 'text.secondary' : 'text.primary' }}>
+      <Typography variant="body2" component="div" sx={{ ...PARRAFO, fontSize: { xs: 16, md: 14 }, color: tenue ? 'text.secondary' : 'text.primary' }}>
         <Trozos texto={t} cuentas={cuentas} />
         {conPie && pie}
       </Typography>
@@ -163,12 +176,12 @@ function Texto({ texto, cuentas, tenue, pie, abierto, alAlternar }: { texto: str
     <>
       {parrafo(antes, false)}
       {largo && !abierto ? (
-        <ButtonBase onClick={() => alAlternar(true)} sx={{ display: 'flex', alignItems: 'center', gap: 0.75, width: '100%', textAlign: 'left', mt: antes ? 0.5 : 0, px: 1, py: 0.6, borderRadius: 1.5, bgcolor: PALETA.velo, fontFamily: 'ui-monospace, monospace', fontSize: 12.5 }}>
+        <ButtonBase onClick={() => alAlternar(true)} sx={{ display: 'flex', alignItems: 'center', gap: 0.75, width: '100%', textAlign: 'left', mt: antes ? 0.5 : 0, px: 1, py: 0.6, borderRadius: 1.5, bgcolor: PALETA.velo, fontFamily: 'ui-monospace, monospace', fontSize: 13 }}>
           <Typography component="span" noWrap sx={{ flex: 1, minWidth: 0, fontFamily: 'inherit', fontSize: 'inherit', color: 'text.secondary' }}>{tituloBloque(bloque)}</Typography>
-          <Typography component="span" sx={{ fontSize: 12.5, fontWeight: 600, color: 'primary.main', flexShrink: 0 }}>Ver el bloque</Typography>
+          <Typography component="span" sx={{ fontSize: 13, fontWeight: 600, color: 'primary.main', flexShrink: 0 }}>Ver el bloque</Typography>
         </ButtonBase>
       ) : (
-        <Box component="pre" sx={{ ...PARRAFO, m: 0, mt: antes ? 0.5 : 0, px: 1, py: 0.6, borderRadius: 1.5, bgcolor: PALETA.velo, fontFamily: 'ui-monospace, monospace', fontSize: 12.5, maxHeight: 420, overflow: 'auto' }}>
+        <Box component="pre" sx={{ ...PARRAFO, m: 0, mt: antes ? 0.5 : 0, px: 1, py: 0.6, borderRadius: 1.5, bgcolor: PALETA.velo, fontFamily: 'ui-monospace, monospace', fontSize: 13, maxHeight: 420, overflow: 'auto' }}>
           {bloque}
           {largo && <Box component="span" onClick={() => alAlternar(false)} sx={{ display: 'block', mt: 0.5, fontFamily: 'inherit', fontWeight: 600, color: 'primary.main', cursor: 'pointer' }}>Ocultar el bloque</Box>}
           {pieEnPre && pie}
@@ -192,7 +205,7 @@ function TextoOrdenado({ texto, cuentas, pie }: { texto: string; cuentas: string
   const lineas = lineasOrdenadas(texto)
   const ultima = lineas.map((l) => !l.vacia).lastIndexOf(true)
   return (
-    <Typography variant="body2" component="div" sx={{ fontSize: { xs: 15, md: 14 }, lineHeight: 1.4, color: 'text.primary', overflowWrap: 'anywhere', '&::after': { content: '""', display: 'block', clear: 'both' } }}>
+    <Typography variant="body2" component="div" sx={{ fontSize: { xs: 16, md: 14 }, lineHeight: 1.4, color: 'text.primary', overflowWrap: 'anywhere', '&::after': { content: '""', display: 'block', clear: 'both' } }}>
       {lineas.slice(0, ultima + 1).map((l, i) =>
         l.vacia ? <Box key={i} sx={{ height: '0.55em' }} /> : (
           <Box key={i} sx={{ display: 'flex', alignItems: 'baseline', pl: l.nivel ? COLUMNA : 0 }}>
@@ -208,17 +221,24 @@ function TextoOrdenado({ texto, cuentas, pie }: { texto: string; cuentas: string
   )
 }
 
+/** El botón de una fila del bot: de texto, con el alto de un toque; «Confirmar» relleno y «Cancelar» tenue. */
+const BOTON_FILA = { minHeight: { xs: 40, md: 36 }, px: 1.5, py: 0.5, fontSize: 14, lineHeight: 1.25, borderRadius: 2, textTransform: 'none', maxWidth: '100%' } as const
+
 /** Los botones de un mensaje: abrir una entidad o una ruta, registrar el bloque, mandar el archivo a su módulo.
  *  En el mensaje «humano» del sistema (`humano`), sin el chip de la entidad (ya lo abre «Abrir») y con
- *  «Copiar»: el texto tal cual, para pegarlo en el grupo de Telegram o WhatsApp. */
+ *  «Copiar»: el texto tal cual, para pegarlo en el grupo de Telegram o WhatsApp.
+ *
+ *  Los botones del bot (2026-11-10, `disposicionAcciones`) no van como pastillas: hasta tres que quepan,
+ *  en una fila de botones de texto; más, o de rótulo largo, en una lista vertical. «Confirmar» resalta y
+ *  «Cancelar» va discreto; mientras hay algo por confirmar no se ofrece «Copiar». */
 function Acciones({ m, hechas, alAccion, centrado, humano, alFallar }: {
   m: Mensaje; hechas?: ReadonlySet<string>; alAccion?: (a: Accion, clave: string) => Promise<void>; centrado?: boolean; humano?: boolean; alFallar?: (t: string) => void
 }) {
   const navegar = useNavigate()
-  const [ocupada, setOcupada] = useState<string | null>(null)
+  const [ocupada, setOcupada] = useState<number | null>(null)
   const [copiado, setCopiado] = useState(false)
   const entidad = m.entidad ? rutaVinculo(m.entidad) : null
-  const pendientes = m.acciones.map((a, i) => ({ a, clave: `${m.id}:${i}` })).filter((x) => !hechas?.has(x.clave))
+  const pendientes = m.acciones.map((a, i) => ({ a, i, clave: claveAccion(m.id, a, i) })).filter((x) => !hechas?.has(x.clave))
   if (m.eliminado || (!humano && pendientes.length === 0 && !m.entidad)) return null
   const copiar = async () => {
     try {
@@ -229,10 +249,10 @@ function Acciones({ m, hechas, alAccion, centrado, humano, alFallar }: {
       alFallar?.(e instanceof Error ? e.message : 'No se pudo copiar.')
     }
   }
-  const pulsar = async (a: Accion, clave: string) => {
+  const pulsar = async (a: Accion, clave: string, i: number) => {
     if (a.ruta) return navegar(a.ruta)
     if (a.accion && alAccion) {
-      setOcupada(clave)
+      setOcupada(i)
       try {
         await alAccion(a, clave)
       } finally {
@@ -243,24 +263,76 @@ function Acciones({ m, hechas, alAccion, centrado, humano, alFallar }: {
     const ruta = a.entidad ? rutaVinculo(a.entidad) : null
     if (ruta) navegar(ruta)
   }
+  const disposicion = disposicionAcciones(pendientes.map((x) => x.a))
+  const porConfirmar = pendientes.some((x) => x.a.accion === 'operacion')
+  const chip = m.entidad && !humano
+    ? <Chip size="small" variant="outlined" icon={<LinkIcon sx={{ fontSize: '15px !important' }} />} label={nombreEntidad(m.entidad, m.entidad_etiqueta)} onClick={entidad ? () => navegar(entidad) : undefined} sx={{ bgcolor: 'background.paper' }} />
+    : null
+  const botonCopiar = (sx: object) => humano && m.texto && !porConfirmar ? (
+    <Button size="small" variant="text" onClick={() => void copiar()} startIcon={<ContentCopyOutlinedIcon sx={{ fontSize: '15px !important' }} />}
+      sx={{ py: 0.25, px: 1, minHeight: 28, fontSize: 13, lineHeight: 1.2, borderRadius: 999, textTransform: 'none', color: 'text.secondary', ...sx }}>
+      {copiado ? 'Copiado' : 'Copiar'}
+    </Button>
+  ) : null
+
+  if (disposicion === 'clasica') {
+    return (
+      <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75, justifyContent: centrado ? 'center' : 'flex-start', mt: 0.75 }}>
+        {chip}
+        {pendientes.map(({ a, i, clave }) => {
+          const sinDestino = !a.ruta && !a.accion && !(a.entidad && rutaVinculo(a.entidad))
+          return (
+            <Button key={i} size="small" variant={a.accion ? 'contained' : 'outlined'} disableElevation disabled={sinDestino || ocupada !== null} onClick={() => void pulsar(a, clave, i)}
+              startIcon={ocupada === i ? <CircularProgress size={12} color="inherit" /> : undefined}
+              sx={{ py: 0.25, px: 1.25, minHeight: 28, fontSize: 13, lineHeight: 1.2, borderRadius: 999, textTransform: 'none' }}>
+              {rotuloAccion(a)}
+            </Button>
+          )
+        })}
+        {botonCopiar({})}
+      </Box>
+    )
+  }
+
+  const sinDestino = (a: Accion) => !a.ruta && !a.accion && !(a.entidad && rutaVinculo(a.entidad))
   return (
-    <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75, justifyContent: centrado ? 'center' : 'flex-start', mt: 0.75 }}>
-      {m.entidad && !humano && <Chip size="small" variant="outlined" icon={<LinkIcon sx={{ fontSize: '15px !important' }} />} label={nombreEntidad(m.entidad, m.entidad_etiqueta)} onClick={entidad ? () => navegar(entidad) : undefined} sx={{ bgcolor: 'background.paper' }} />}
-      {pendientes.map(({ a, clave }) => {
-        const sinDestino = !a.ruta && !a.accion && !(a.entidad && rutaVinculo(a.entidad))
-        return (
-          <Button key={clave} size="small" variant={a.accion ? 'contained' : 'outlined'} disableElevation disabled={sinDestino || ocupada !== null} onClick={() => void pulsar(a, clave)}
-            startIcon={ocupada === clave ? <CircularProgress size={12} color="inherit" /> : undefined}
-            sx={{ py: 0.25, px: 1.25, minHeight: 28, fontSize: 12.5, lineHeight: 1.2, borderRadius: 999, textTransform: 'none' }}>
-            {a.texto}
-          </Button>
-        )
-      })}
-      {humano && m.texto && (
-        <Button size="small" variant="text" onClick={() => void copiar()} startIcon={<ContentCopyOutlinedIcon sx={{ fontSize: '15px !important' }} />}
-          sx={{ py: 0.25, px: 1, minHeight: 28, fontSize: 12.5, lineHeight: 1.2, borderRadius: 999, textTransform: 'none', color: 'text.secondary' }}>
-          {copiado ? 'Copiado' : 'Copiar'}
-        </Button>
+    <Box sx={{ mt: 0.75, textAlign: 'left' }}>
+      {chip && <Box sx={{ display: 'flex', justifyContent: centrado ? 'center' : 'flex-start', mb: 0.5 }}>{chip}</Box>}
+      {disposicion === 'fila' ? (
+        <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 0.5, justifyContent: centrado ? 'center' : 'flex-start' }}>
+          {pendientes.map(({ a, i, clave }) => {
+            const peso = pesoAccion(a)
+            return (
+              <Button key={i} variant={peso === 'principal' ? 'contained' : 'text'} disableElevation disabled={sinDestino(a) || ocupada !== null} onClick={() => void pulsar(a, clave, i)}
+                startIcon={ocupada === i ? <CircularProgress size={14} color="inherit" /> : undefined}
+                sx={{ ...BOTON_FILA, fontWeight: peso === 'discreta' ? 400 : 600, ...(peso === 'discreta' ? { color: 'text.secondary' } : {}) }}>
+                {rotuloAccion(a)}
+              </Button>
+            )
+          })}
+          {botonCopiar({ ml: centrado ? 0 : 'auto' })}
+        </Box>
+      ) : (
+        <>
+          <Box sx={{ display: 'flex', flexDirection: 'column' }}>
+            {pendientes.map(({ a, i, clave }) => {
+              const peso = pesoAccion(a)
+              return (
+                <ButtonBase key={i} disabled={sinDestino(a) || ocupada !== null} onClick={() => void pulsar(a, clave, i)}
+                  sx={{
+                    display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1, width: '100%', minHeight: { xs: 40, md: 36 }, px: 0.5, py: 0.5,
+                    textAlign: 'left', fontSize: 14, lineHeight: 1.25, fontWeight: peso === 'principal' ? 700 : 400,
+                    color: peso === 'discreta' ? 'text.secondary' : 'primary.main', borderTop: '1px solid', borderColor: 'divider',
+                    '&:hover': { bgcolor: PALETA.velo }, '&.Mui-disabled': { opacity: 0.5 },
+                  }}>
+                  <Box component="span" sx={{ minWidth: 0, overflowWrap: 'anywhere' }}>{rotuloAccion(a)}</Box>
+                  {ocupada === i && <CircularProgress size={14} color="inherit" sx={{ flexShrink: 0 }} />}
+                </ButtonBase>
+              )
+            })}
+          </Box>
+          {botonCopiar({ mt: 0.5 })}
+        </>
       )}
     </Box>
   )
@@ -273,7 +345,7 @@ function Reacciones({ m, propio, alReaccionar }: { m: Mensaje; propio: boolean; 
     <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5, mt: -0.75, mb: 0.25, px: 0.75, justifyContent: propio ? 'flex-end' : 'flex-start', position: 'relative', zIndex: 1 }}>
       {lista.map((r) => (
         <ButtonBase key={r.emoji} onClick={alReaccionar ? () => alReaccionar(r.emoji) : undefined} aria-label={`${r.emoji} ${r.n}${r.mia ? ', suya' : ''}`}
-          sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.4, px: 0.75, py: 0.15, borderRadius: 999, fontSize: 13, bgcolor: 'background.paper', border: '1px solid', borderColor: r.mia ? 'primary.main' : 'divider', boxShadow: '0 1px 2px rgba(36,31,28,.10)', color: r.mia ? 'primary.main' : 'text.secondary', fontWeight: r.mia ? 700 : 500 }}>
+          sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.4, px: 0.75, py: 0.15, borderRadius: 999, fontSize: 13, bgcolor: 'background.paper', border: '1px solid', borderColor: r.mia ? 'primary.main' : 'divider', boxShadow: '0 1px 2px rgba(36,31,28,.10)', color: r.mia ? 'primary.main' : 'text.secondary', fontWeight: r.mia ? 700 : 400 }}>
           <span>{r.emoji}</span>
           {r.n > 1 && <span>{r.n}</span>}
         </ButtonBase>
@@ -314,7 +386,7 @@ function BarraMensaje({ ancla, m, propio, puedeEliminar, enHilo, alCerrar, alRes
       {alReaccionar && (
         <Box sx={{ display: 'flex', px: 0.5, py: 0.25 }}>
           {EMOJIS.map((e) => (
-            <ButtonBase key={e} onClick={con(() => alReaccionar(e))} aria-label={`Reaccionar ${e}`} sx={{ width: 40, height: 40, borderRadius: '50%', fontSize: 22, bgcolor: mia.has(e) ? PALETA.guindaSuave : 'transparent', '&:hover': { bgcolor: PALETA.superficieMedia } }}>{e}</ButtonBase>
+            <ButtonBase key={e} onClick={con(() => alReaccionar(e))} aria-label={`Reaccionar ${e}`} sx={{ width: 40, height: 40, borderRadius: '50%', fontSize: 24, bgcolor: mia.has(e) ? PALETA.guindaSuave : 'transparent', '&:hover': { bgcolor: PALETA.superficieMedia } }}>{e}</ButtonBase>
           ))}
         </Box>
       )}
@@ -322,7 +394,7 @@ function BarraMensaje({ ancla, m, propio, puedeEliminar, enHilo, alCerrar, alRes
       {acciones.length > 0 && (
         <Box sx={{ display: 'flex', py: 0.25 }}>
           {acciones.map((a) => (
-            <ButtonBase key={a.texto} onClick={a.f} sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 0.25, px: 1.25, py: 0.75, minWidth: 68, fontSize: 11.5, color: 'text.secondary', '& svg': { fontSize: 20 }, borderRadius: 2 }}>
+            <ButtonBase key={a.texto} onClick={a.f} sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 0.25, px: 1.25, py: 0.75, minWidth: 68, fontSize: 12, color: 'text.secondary', '& svg': { fontSize: 20 }, borderRadius: 2 }}>
               {a.icono}
               {a.texto}
             </ButtonBase>
@@ -339,12 +411,24 @@ function Cita({ m }: { m: Mensaje }) {
   return (
     <Box sx={{ bgcolor: PALETA.velo, borderRadius: 1.5, px: 1, py: 0.5, mb: 0.5 }}>
       <Typography sx={{ fontSize: 12, fontWeight: 700, color, lineHeight: 1.3 }} noWrap>{m.autor}</Typography>
-      <Typography sx={{ fontSize: 12.5, color: 'text.secondary', lineHeight: 1.3 }} noWrap>{m.eliminado ? 'Mensaje eliminado' : fragmento(m.texto || (m.archivos.length ? m.archivos[0].nombre : ''))}</Typography>
+      <Typography sx={{ fontSize: 13, color: 'text.secondary', lineHeight: 1.3 }} noWrap>{m.eliminado ? 'Mensaje eliminado' : fragmento(m.texto || (m.archivos.length ? m.archivos[0].nombre : ''))}</Typography>
     </Box>
   )
 }
 
-export default function Burbuja({ m, propio, puedeEliminar, enHilo, resaltado, cuentas, inicio, fin, citado, hechas, alResponder, alEditar, alEliminar, alReaccionar, alAccion, alFallar, alVotar, alCerrarEncuesta, puedeCerrarEncuesta = false, entrega, alInfo, seguidaSistema, cita = false }: Props) {
+/** Donde se toca con el dedo (celular, tableta, laptop táctil). */
+const TACTIL = '@media (pointer: coarse)'
+
+function Burbuja({ m, propio, puedeEliminar, enHilo, resaltado, cuentas, inicio, fin, citado, hechas, alAccion, alFallar, puedeCerrarEncuesta = false, entrega, seguidaSistema, cita = false, ...manejadores }: Props) {
+  // Los manejadores, ya ligados a este mensaje, para las piezas de dentro.
+  const { alResponder: responderA, alEditar: editarA, alEliminar: eliminarA, alReaccionar: reaccionarA, alVotar: votarA, alCerrarEncuesta: cerrarA, alInfo: infoA } = manejadores
+  const alResponder = responderA ? () => responderA(m) : undefined
+  const alEditar = editarA ? () => editarA(m) : undefined
+  const alEliminar = eliminarA ? () => eliminarA(m) : undefined
+  const alReaccionar = reaccionarA ? (emoji: string) => reaccionarA(m, emoji) : undefined
+  const alVotar = votarA ? (opcion: number) => votarA(m, opcion) : undefined
+  const alCerrarEncuesta = cerrarA ? () => cerrarA(m) : undefined
+  const alInfo = infoA ? () => infoA(m) : undefined
   const [ancla, setAncla] = useState<HTMLElement | null>(null)
   const [desliz, setDesliz] = useState(0)
   const [bloqueAbierto, setBloqueAbierto] = useState(false)
@@ -439,8 +523,9 @@ export default function Burbuja({ m, propio, puedeEliminar, enHilo, resaltado, c
         display: 'flex', flexDirection: propio ? 'row-reverse' : 'row', alignItems: 'flex-end', gap: 0.75, px: { xs: 1, sm: 2 },
         pt: inicio ? 0.75 : 0.2, pb: 0.2, touchAction: 'pan-y', position: 'relative',
         transform: desliz ? `translateX(${desliz}px)` : undefined, transition: desliz ? undefined : 'transform .18s',
-        '& .acciones': { opacity: 0, transition: 'opacity .12s' },
-        '&:hover .acciones, &:focus-within .acciones': { opacity: 1 },
+        // Ocultos, tampoco reciben el toque ni el clic (una laptop táctil tocaba «Eliminar» sin verlo).
+        '& .acciones': { opacity: 0, pointerEvents: 'none', transition: 'opacity .12s' },
+        '&:hover .acciones, &:focus-within .acciones': { opacity: 1, pointerEvents: 'auto' },
         '@media (hover: none)': { '& .acciones': { display: 'none' }, userSelect: 'none', WebkitUserSelect: 'none', WebkitTouchCallout: 'none' },
       }}
     >
@@ -450,19 +535,20 @@ export default function Burbuja({ m, propio, puedeEliminar, enHilo, resaltado, c
         </Box>
       )}
       {!propio && (
-        <Box sx={{ width: 30, flexShrink: 0, display: { xs: enHilo ? 'none' : 'block', sm: 'block' } }}>
+        // En el celular (< 600 px) no hay columna del avatar: va pequeño junto al nombre, dentro de la burbuja (2026-11-13).
+        <Box sx={{ width: 30, flexShrink: 0, display: { xs: 'none', sm: 'block' } }}>
           {fin && humano && <Tooltip title={`${firma} · mensaje automático`}><Box><AvatarSistema icono={icono} /></Box></Tooltip>}
           {fin && !humano && (
             <Tooltip title={m.autor}>
               {/* Tocar el avatar o el nombre abre la tarjeta de contacto (2026-10-12). */}
               <ButtonBase onPointerDown={(e) => e.stopPropagation()} onClick={() => abrirTarjeta(m.autor_id)} aria-label={`Contacto de ${m.autor}`} sx={{ borderRadius: '50%' }}>
-                <AvatarPersona id={m.autor_id} nombre={m.autor} tamano={30} sx={{ fontSize: 11.5 }} />
+                <AvatarPersona id={m.autor_id} nombre={m.autor} tamano={30} sx={{ fontSize: 12 }} />
               </ButtonBase>
             </Tooltip>
           )}
         </Box>
       )}
-      <Box sx={{ maxWidth: { xs: '86%', sm: 'min(76%, 640px)' }, minWidth: 0, display: 'flex', flexDirection: 'column', alignItems: propio ? 'flex-end' : 'flex-start' }}>
+      <Box sx={{ maxWidth: { xs: propio ? '88%' : '92%', sm: 'min(76%, 640px)' }, minWidth: 0, display: 'flex', flexDirection: 'column', alignItems: propio ? 'flex-end' : 'flex-start' }}>
         <Box
           ref={burbuja}
           sx={{
@@ -477,14 +563,20 @@ export default function Burbuja({ m, propio, puedeEliminar, enHilo, resaltado, c
           }}
         >
           {inicio && humano && (
-            <Typography sx={{ fontSize: 12.5, fontWeight: 700, color, lineHeight: 1.3, mb: 0.25 }} noWrap>{firma}</Typography>
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 0.25, minWidth: 0 }}>
+              <Box sx={{ display: { xs: 'block', sm: 'none' }, flexShrink: 0 }}><AvatarSistema icono={icono} tamano={18} /></Box>
+              <Typography sx={{ fontSize: 13, fontWeight: 700, color, lineHeight: 1.3, minWidth: 0 }} noWrap>{firma}</Typography>
+            </Box>
           )}
           {inicio && !propio && !m.eliminado && !humano && (
-            <Typography onPointerDown={(e) => e.stopPropagation()} onClick={() => abrirTarjeta(m.autor_id)} sx={{ fontSize: 12.5, fontWeight: 700, color, lineHeight: 1.3, mb: 0.25, cursor: 'pointer', '&:hover': { textDecoration: 'underline' } }} noWrap>{m.autor}</Typography>
+            <Box onPointerDown={(e) => e.stopPropagation()} onClick={() => abrirTarjeta(m.autor_id)} sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 0.25, minWidth: 0, cursor: 'pointer', '&:hover .nombre': { textDecoration: 'underline' } }}>
+              <Box sx={{ display: { xs: 'block', sm: 'none' }, flexShrink: 0 }}><AvatarPersona id={m.autor_id} nombre={m.autor} tamano={18} sx={{ fontSize: 11 }} /></Box>
+              <Typography className="nombre" sx={{ fontSize: 13, fontWeight: 700, color, lineHeight: 1.3, minWidth: 0 }} noWrap>{m.autor}</Typography>
+            </Box>
           )}
           {citado && (inicio || m.responde_a_id) && !m.eliminado && <Cita m={citado} />}
           {m.eliminado ? (
-            <Typography variant="body2" component="div" sx={{ ...PARRAFO, color: 'text.disabled', fontStyle: 'italic', fontSize: { xs: 15, md: 14 } }}>Mensaje eliminado<Pie texto={rotuloHora} /></Typography>
+            <Typography variant="body2" component="div" sx={{ ...PARRAFO, color: 'text.disabled', fontStyle: 'italic', fontSize: { xs: 16, md: 14 } }}>Mensaje eliminado<Pie texto={rotuloHora} /></Typography>
           ) : (
             <>
               {m.archivos.length > 0 && (
@@ -504,7 +596,7 @@ export default function Burbuja({ m, propio, puedeEliminar, enHilo, resaltado, c
         </Box>
         <Reacciones m={m} propio={propio} alReaccionar={alReaccionar} />
         {m.respuestas > 0 && !enHilo && alResponder && (
-          <Button size="small" startIcon={<ForumOutlinedIcon />} onClick={alResponder} sx={{ py: 0, minHeight: 24, fontSize: 12.5, textTransform: 'none' }}>
+          <Button size="small" startIcon={<ForumOutlinedIcon />} onClick={alResponder} sx={{ py: 0, minHeight: 24, fontSize: 12.5, textTransform: 'none', [TACTIL]: { minHeight: 40, px: 1.25, fontSize: 14 } }}>
             {plural(m.respuestas, 'respuesta', 'respuestas')}
           </Button>
         )}
@@ -530,3 +622,5 @@ export default function Burbuja({ m, propio, puedeEliminar, enHilo, resaltado, c
     </Box>
   )
 }
+
+export default memo(Burbuja)

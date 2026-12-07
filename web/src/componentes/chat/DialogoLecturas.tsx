@@ -4,9 +4,7 @@
  * son las lecturas del canal (`entrega.ts::detalleLecturas`), al día por el socket.
  */
 import Box from '@mui/material/Box'
-import Button from '@mui/material/Button'
 import Dialog from '@mui/material/Dialog'
-import DialogActions from '@mui/material/DialogActions'
 import DialogContent from '@mui/material/DialogContent'
 import DialogTitle from '@mui/material/DialogTitle'
 import Typography from '@mui/material/Typography'
@@ -29,7 +27,7 @@ export default function DialogoLecturas({ m, lecturas, miId, equipo, alCerrar }:
   const nombre = (l: Lectura) => l.nombre || equipo.find((p) => p.id === l.usuario_id)?.nombre || 'Alguien del equipo'
   const grupo = (titulo: string, lista: Lectura[], estado: EstadoEntrega, vacio: string) => (
     <Box sx={{ mb: 1.5 }}>
-      <Typography sx={{ fontSize: 12.5, fontWeight: 700, color: PALETA.textoTenue, display: 'flex', alignItems: 'center', gap: 0.25, mb: 0.25 }}>
+      <Typography sx={{ fontSize: 13, fontWeight: 700, color: PALETA.textoTenue, display: 'flex', alignItems: 'center', gap: 0.25, mb: 0.25 }}>
         <MarcaEntrega estado={estado} />&nbsp;{titulo} · {lista.length}
       </Typography>
       {lista.length === 0 ? (
@@ -57,9 +55,6 @@ export default function DialogoLecturas({ m, lecturas, miId, equipo, alCerrar }:
         {grupo('Recibido, sin leer', d.recibieron, 'recibido', 'Nadie.')}
         {d.faltan.length > 0 && grupo('Aún no le llega', d.faltan, 'enviado', '')}
       </DialogContent>
-      <DialogActions>
-        <Button onClick={alCerrar}>Cerrar</Button>
-      </DialogActions>
     </Dialog>
   )
 }

@@ -31,8 +31,8 @@ import PauseRoundedIcon from '@mui/icons-material/PauseRounded'
 import PlayArrowRoundedIcon from '@mui/icons-material/PlayArrowRounded'
 import PictureAsPdfOutlinedIcon from '@mui/icons-material/PictureAsPdfOutlined'
 import VideocamOutlinedIcon from '@mui/icons-material/VideocamOutlined'
-import { descargarArchivo, PALETA } from '@qillqa/tiqsi'
-import { rutaVinculo } from './apoyo'
+import { descargarArchivo, PALETA, Pieza } from '@qillqa/tiqsi'
+import { rutaVinculo, traerArchivo } from './apoyo'
 import { claseArchivo, duracionLegible, esAudio, nombreEntidad, pesoLegible, type Archivo } from './mensajes'
 import { urlDeArchivo } from './subida'
 
@@ -177,9 +177,9 @@ function NotaDeVoz({ a, alFallar }: Props) {
           sx={{ display: 'block', py: '10px !important', mt: 0.25, '& .MuiSlider-thumb': { width: 12, height: 12 }, '& .MuiSlider-rail': { opacity: 0.25 } }}
         />
         <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mt: -0.5 }}>
-          <Typography component="span" sx={{ fontSize: 11.5, color: PALETA.textoTenue, fontVariantNumeric: 'tabular-nums' }}>{rotulo}</Typography>
+          <Typography component="span" sx={{ fontSize: 12, color: PALETA.textoTenue, fontVariantNumeric: 'tabular-nums' }}>{rotulo}</Typography>
           {(tocando || pos > 0) && (
-            <ButtonBase onClick={cambiarVelocidad} aria-label={`Velocidad ${vel}×`} sx={{ fontSize: 11.5, fontWeight: 700, color: PALETA.textoTenue, px: 0.75, borderRadius: 999, bgcolor: PALETA.veloMedio }}>
+            <ButtonBase onClick={cambiarVelocidad} aria-label={`Velocidad ${vel}×`} sx={{ fontSize: 12, fontWeight: 700, color: PALETA.textoTenue, px: 0.75, borderRadius: 999, bgcolor: PALETA.veloMedio }}>
               {String(vel).replace('.', ',')}×
             </ButtonBase>
           )}
@@ -235,25 +235,34 @@ function Tarjeta({ a, alFallar }: Props) {
   }
 
   return (
-    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, p: 0.75, pr: 0.5, borderRadius: 2, bgcolor: PALETA.velo, width: '100%', maxWidth: 320 }}>
+    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, p: 0.75, pr: 0.5, borderRadius: 2, bgcolor: PALETA.velo, width: '100%', maxWidth: { xs: 'none', sm: 320 } }}>
       <ButtonBase onClick={() => void guardar()} disabled={ocupada} sx={{ display: 'flex', alignItems: 'center', gap: 1, flex: 1, minWidth: 0, textAlign: 'left', borderRadius: 1.5 }}>
         <Box sx={{ width: 38, height: 38, borderRadius: 1.5, display: 'flex', alignItems: 'center', justifyContent: 'center', bgcolor: 'background.paper', color: clase === 'pdf' ? PALETA.error : 'primary.main', flexShrink: 0 }}>
           {ocupada ? <CircularProgress size={18} /> : <Icono sx={{ fontSize: 22 }} />}
         </Box>
         <Box sx={{ minWidth: 0, flex: 1 }}>
-          <Typography sx={{ fontSize: 13.5, fontWeight: 600, lineHeight: 1.25, overflowWrap: 'anywhere', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{a.nombre}</Typography>
+          <Typography sx={{ fontSize: 14, fontWeight: 600, lineHeight: 1.25, overflowWrap: 'anywhere', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{a.nombre}</Typography>
           {detalle && <Typography variant="caption" sx={{ color: PALETA.textoTenue, display: 'block', lineHeight: 1.3 }}>{detalle}</Typography>}
         </Box>
       </ButtonBase>
       {clase === 'pdf' && (
         <IconButton size="small" aria-label="Abrir en otra pestaña" onClick={() => void abrir()}><OpenInNewIcon sx={{ fontSize: 18 }} /></IconButton>
       )}
+      {/* «Raphi ▸» (R6, 2026-10-27): convertir lo que no se abre en el celular, comprimir, a PDF… Solo descarga: devolverlo
+          al chat es de la caja de mensajes. Sin Raphi montada, no aparece. */}
+      <Pieza pieza="raphi.Acciones" variante="icono" nombre={a.nombre} archivo={async () => (await traerArchivo(rutaDe(a), a.nombre)).blob}
+        sugeridas={clase === 'pdf' ? ['comprimir', 'pdf_a_word'] : clase === 'video' ? ['comprimir_video'] : ['a_pdf']} />
     </Box>
   )
 }
 
 export default function Adjunto({ a, alFallar }: Props) {
   const navegar = useNavigate()
+  // Su archivo se borró para liberar espacio (Datos y almacenamiento, 2026-11-23): el mensaje queda y lo dice.
+  if ((a.referencia || '').startsWith('eliminado:')) {
+    return <Chip size="small" variant="outlined" icon={<BrokenImageOutlinedIcon sx={{ fontSize: '15px !important' }} />}
+      label={`${a.nombre || 'Archivo'} · archivo eliminado`} sx={{ maxWidth: 280, bgcolor: 'background.paper', color: 'text.secondary' }} />
+  }
   if (!a.archivo || !a.id) {
     const ruta = a.referencia ? rutaVinculo(a.referencia) : null
     return <Chip size="small" variant="outlined" icon={<LinkIcon sx={{ fontSize: '15px !important' }} />} label={a.nombre || (a.referencia ? nombreEntidad(a.referencia) : 'Referencia')} onClick={ruta ? () => navegar(ruta) : undefined} sx={{ maxWidth: 280, bgcolor: 'background.paper' }} />

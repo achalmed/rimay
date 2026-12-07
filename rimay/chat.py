@@ -11,9 +11,10 @@ from __future__ import annotations
 
 import logging
 import re
+import unicodedata
 from datetime import datetime, timezone
 
-from sqlalchemy import func, or_, select, text, update
+from sqlalchemy import and_, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from tiqsi.modulo import Perezosa
@@ -46,7 +47,12 @@ log = logging.getLogger("qillqa.chat")
 CLASES = ("directo", "grupo", "tema")
 VISIBILIDADES = ("equipo", "privado")
 _MENCION = re.compile(r"(?<![\w.])@([a-z0-9][a-z0-9._-]{1,48})", re.IGNORECASE)
-_ENTIDAD = re.compile(r"^(doc|entrada|pl|sr|tarea|evento|persona|inst|foto|pedido|comision):[\w-]{1,40}$")
+# También las piezas de prensa, las rendiciones, las normas y los avisos de la entidad (2026-11-12, auditoría de
+# integraciones de Qillqa, pendiente 9): sus mensajes perdían la entidad y, con ella, el «Abrir» y la puesta al día.
+# Y los avisos de los módulos que hablan de un tema suyo y no de un registro (2026-11-12, el pendiente del 2026-11-09):
+# «observatorio:presupuesto» (Qhawana) e «inteligencia:hoy» (Yachay); sin ellos, «un aviso vivo por cosa» no los veía.
+_ENTIDAD = re.compile(r"^(doc|entrada|pl|sr|tarea|evento|persona|inst|foto|pedido|comision|pieza|rend|norma|anuncio|observatorio|inteligencia)"
+                      r":[\w-]{1,40}$")
 
 # Canales de fábrica: temas del equipo, sembrados una vez (clave en `ajustes.chat_canales_fabrica`).
 FABRICA = [
@@ -75,10 +81,199 @@ FABRICA += [
     {"clave": "fotos", "nombre": "Fotos y videos", "descripcion": "Fotos y videos de las actividades; desde aquí se guardan en la Mediateca."},
     {"clave": "atencion", "nombre": "Atención ciudadana", "descripcion": "Pedidos de la ciudadanía y acceso a la información pública."},
 ]
+# Los temas como un TABLERO (2026-11-09, Edison: «los mensajes se van limpiando y pasando al tópico correspondiente,
+# como mover pósits en un tablero»). Lo que llega va de «por atender» a «atendidos»; lo que sale, de «En revisión» a
+# «Por firmar y enviar», a «Enviados» y a «En seguimiento». «Documentos» (solo lo numerado) se archiva: lo numerado
+# espera la firma con lo firmado. `reorganizar_temas` lo aplica una vez sobre los temas ya sembrados.
+FABRICA += [
+    {"clave": "recibidos-atendidos", "nombre": "Recibidos atendidos",
+     "descripcion": "Lo que llegó a Mesa de Partes y ya se respondió (lo publica el sistema; sale de «Recibidos por atender»)."},
+]
+# Los temas que faltaban para que cada módulo tenga su lugar (2026-11-09, Edison: «la estructura debería contemplar los
+# topics que necesita cada sección… Inteligencia Legislativa, Observatorio… cada topic debe tener una función clara»).
+FABRICA += [
+    {"clave": "inteligencia", "nombre": "Inteligencia Legislativa",
+     "descripcion": "Alertas sobre las normas que citan los documentos de la entidad (derogadas, suspendidas o cambiadas) y "
+                    "las novedades que importan (lo publica el sistema)."},
+    {"clave": "tareas", "nombre": "Tareas del equipo",
+     "descripcion": "Cada tarea que se asigna a alguien del equipo, con su responsable y su plazo (lo publica el sistema)."},
+    {"clave": "observatorio", "nombre": "Observatorio",
+     "descripcion": "Los datos del Observatorio cuando se actualizan: presupuesto, ejecución e indicadores, con su gráfico "
+                    "(lo publica el sistema)."},
+]
+# LA ESTRUCTURA COMPLETA (2026-11-09, Edison, con los 36 temas del grupo de la entidad: «adoptar lo que existe y actualizar
+# el nombre y los íconos, para no lidiar con fusionar… temas especializados y completos para todos los módulos»). Cada
+# tema tiene una función y una sola; los del grupo real se ADOPTAN con `/vincular` (`telegram.py`) y conservan su
+# historia. La propuesta y el mapa, en Qillqa `docs/decisiones.md` §La estructura de temas.
+FABRICA += [
+    # Equipo
+    {"clave": "coordinacion", "nombre": "Coordinación del equipo",
+     "descripcion": "La coordinación del día a día: quién hace qué, turnos y pedidos rápidos entre el equipo."},
+    {"clave": "directorio", "nombre": "Directorio y contactos",
+     "descripcion": "Contactos de autoridades, instituciones y del equipo; /contacto busca en el Directorio de Qillqa."},
+    {"clave": "qillqa-novedades", "nombre": "Qillqa · Novedades y tutoriales",
+     "descripcion": "Lo nuevo de Qillqa en cada actualización y las guías para usarlo (lo publica el sistema)."},
+    # Mesa de Partes: lo que llega, por su origen; lo atendido, por cómo se atendió
+    {"clave": "recibidos-fisico", "nombre": "Recibidos · En físico",
+     "descripcion": "Lo que llegó impreso, confirmado por quien lo registró (lo publica el sistema)."},
+    {"clave": "recibidos-congreso", "nombre": "Recibidos · Internos (Congreso)",
+     "descripcion": "Lo que envían las dependencias del propio Congreso, por su membrete y su firma: Oficialía Mayor, Mesa "
+                    "Directiva, comisiones, despachos y oficinas (lo publica el sistema)."},
+    # Desde el 2026-11-23 es «Notificaciones · Plazos» (la clave sigue: su tema de Telegram no cambia; `nombrar_notificaciones`).
+    {"clave": "atendidos-agendados", "nombre": "Notificaciones · Plazos",
+     "descripcion": "Los recibidos que vencieron sin respuesta, juntos en un resumen por pasada (lo publica el sistema). Lo agendado va a «Agenda»."},
+    {"clave": "atendidos-conocimiento", "nombre": "Atendidos · Para conocimiento",
+     "descripcion": "Lo recibido que se leyó y se archivó sin respuesta (lo publica el sistema)."},
+    # Respuestas a lo que el despacho envió
+    {"clave": "respuestas-congreso", "nombre": "Respuestas · Del Congreso",
+     "descripcion": "Lo que contestan las oficinas del Congreso a los documentos que les enviamos (lo publica el sistema)."},
+    {"clave": "respuestas-externas", "nombre": "Respuestas · De entidades externas",
+     "descripcion": "Lo que contestan las entidades de fuera del Congreso a nuestros oficios, mientras el despacho lo atiende (lo publica el sistema)."},
+    {"clave": "respuestas-pedidos", "nombre": "Respuestas · Pedidos de información",
+     "descripcion": "Las respuestas a nuestros pedidos de información: atiende, atiende en parte, deriva o pide prórroga (lo publica el sistema)."},
+    # Agenda
+    {"clave": "solicitudes-reunion", "nombre": "Solicitudes de reunión",
+     "descripcion": "Quién pide reunirse con el despacho y para qué; lo que se confirma pasa a la Agenda."},
+    {"clave": "plazos", "nombre": "Plazos por vencer",
+     "descripcion": "Cada mañana, lo que vence hoy y en los próximos días: recibidos y tareas (lo publica el sistema)."},
+    # Legislativo
+    {"clave": "analisis-pl", "nombre": "Análisis de proposiciones legislativas",
+     "descripcion": "Los proyectos que llegan para opinión, firma, adhesión o patrocinio: quién propone, qué pide y para cuándo (lo publica el sistema)."},
+    # Inteligencia Legislativa
+    {"clave": "normas-del-dia", "nombre": "Inteligencia · Normas del día",
+     "descripcion": "Las normas publicadas en El Peruano que tocan al despacho (lo publica el sistema)."},
+    {"clave": "congreso-proyectos", "nombre": "Inteligencia · Proyectos en el Congreso",
+     "descripcion": "Los proyectos de ley que el despacho sigue, cuando cambian de estado (lo publica el sistema)."},
+    {"clave": "cuadernos", "nombre": "Inteligencia · Cuadernos de investigación",
+     "descripcion": "Lo que los asesores investigan y anotan en sus cuadernos."},
+    # Presupuesto y datos
+    {"clave": "analisis-presupuestal", "nombre": "Análisis presupuestal",
+     "descripcion": "La ley de presupuesto, su ejecución y lo que el despacho analiza y pide sobre ella."},
+    {"clave": "inversion-cui", "nombre": "Inversión pública y CUI",
+     "descripcion": "Proyectos de inversión: pedidos de priorización, su CUI y los oficios que se envían por ellos."},
+    # Prensa y medios
+    {"clave": "noticias-nacionales", "nombre": "Noticias · Nacionales",
+     "descripcion": "Lo que dicen los medios nacionales (las notas de Prensa de esa clase las publica el sistema)."},
+    {"clave": "noticias-internacionales", "nombre": "Noticias · Internacionales",
+     "descripcion": "Lo de afuera que toca al despacho o al país (las notas de Prensa de esa clase las publica el sistema)."},
+    {"clave": "prensa-disenos", "nombre": "Prensa · Diseños y piezas gráficas",
+     "descripcion": "Publicaciones para redes con la plantilla de la marca, afiches y tarjetas: lo que sale del editor de piezas y del de fotos."},
+    {"clave": "prensa-videos", "nombre": "Prensa · Videos editados",
+     "descripcion": "Videos terminados, con títulos, música y subtítulos: lo que sale del editor de video."},
+    {"clave": "prensa-transmisiones", "nombre": "Prensa · Transmisiones en vivo",
+     "descripcion": "Rótulos, pantallas y el aviso de cada transmisión (el kit de transmisiones)."},
+    {"clave": "prensa-medios", "nombre": "Prensa · Entrevistas y agenda de medios",
+     "descripcion": "Entrevistas pedidas o hechas y la agenda con los medios (lo publica el sistema)."},
+    {"clave": "fotos-oficiales", "nombre": "Fotos y videos · Oficiales",
+     "descripcion": "El material escogido para publicar."},
+    # Herramientas: se manda un archivo o un enlace con una orden y el bot devuelve el resultado en el mismo tema
+    {"clave": "herramientas-pdf", "nombre": "Tools · PDF",
+     "descripcion": "Unir, dividir, comprimir, pasar a texto (OCR) y convertir Word, Excel o imágenes a PDF."},
+    {"clave": "herramientas-descargas", "nombre": "Tools · Descargar video y audio",
+     "descripcion": "Se pega el enlace de Facebook, YouTube o TikTok y vuelve el archivo."},
+    {"clave": "herramientas-transcribir", "nombre": "Tools · Transcribir",
+     "descripcion": "Audio o video a texto: entrevistas, sesiones y reuniones."},
+    {"clave": "herramientas-imagenes", "nombre": "Tools · Imágenes",
+     "descripcion": "Convertir, comprimir y ajustar imágenes a las medidas de las redes."},
+    {"clave": "consultas", "nombre": "Consultas rápidas",
+     "descripcion": "Las órdenes de consulta del bot (/pendientes, /hoy, /mistareas…), fuera de los demás temas."},
+]
+# Los temas que ya existían, con su nombre en la estructura (solo si conservan el nombre de fábrica o del tablero: lo que
+# alguien renombró, se respeta) y su sección nueva. {clave: ((nombres viejos), nombre, descripción o "", sección o "")}.
+ESTRUCTURA = {
+    "recibidos": (("Recibidos por atender", "Mesa de Partes", "Recibidos"), "Recibidos · Nacional",
+                  "Lo que llega de entidades, organizaciones, empresas y personas de fuera de la región y espera respuesta (lo "
+                  "publica el sistema).", ""),
+    "recibidos-atendidos": (("Recibidos atendidos",), "Atendidos · Respondidos con documento",
+                            "Lo recibido que el despacho respondió, con su documento (lo publica el sistema).", ""),
+    "borradores": (("En revisión", "Borradores y revisión", "Documentos · En revisión"), "Documents · En revisión", "", ""),
+    "documentos-listos": (("Por firmar y enviar", "Documentos listos", "Documentos · Por firmar y enviar"), "Documents · Por firmar y enviar", "", ""),
+    "documentos-enviados": (("Enviados", "Documentos enviados", "Documentos · Enviados"), "Documents · Enviados", "", ""),
+    "seguimiento": (("En seguimiento", "Seguimiento de documentos", "Documentos · En seguimiento"), "Documents · En seguimiento", "", ""),
+    "comisiones": (("Comisiones",), "Comisiones · General", "Citaciones y sesiones de las comisiones que no tienen tema propio (lo publica el sistema).", ""),
+    "proyectos": (("Proyectos de ley",), "Proyectos de ley · Del despacho",
+                  "Los proyectos que redacta el despacho: cada parte aprobada u observada (lo publica el sistema).", ""),
+    "inteligencia": (("Inteligencia Legislativa",), "Inteligencia · Alertas normativas", "", "Inteligencia Legislativa"),
+    "observatorio": (("Observatorio",), "Observatorio", "", "Presupuesto y datos"),
+    "atencion": (("Atención ciudadana",), "Atención ciudadana y acceso a la información",
+                 "Pedidos de la ciudadanía y de acceso a la información pública.", ""),
+    "denuncias": (("Denuncias",), "Denuncias y fiscalización", "", ""),
+    "noticias": (("Noticias",), "Noticias · Locales y regionales",
+                 "Lo que dicen los medios de la región (las notas de Prensa de esa clase las publica el sistema).", ""),
+    "prensa": (("Prensa",), "Prensa · Notas y comunicados", "Notas de prensa y comunicados oficiales de la entidad (lo publica el sistema).", ""),
+    "fotos": (("Fotos y videos",), "Fotos y videos · Del equipo", "Registro de las actividades; desde aquí se guardan en la Mediateca.", ""),
+}
+# Los cuatro temas de lo que llega, con el nombre del reparto por quién envía (2026-11-11, Edison: «la elección de tema hay
+# que reforzarla bien, no podemos confundirnos»; contrato en Qillqa, prompt 13 y `punku/entradas.py::tema_chat`): las
+# claves no cambian, solo el nombre visible. {clave: (nombres viejos de fábrica)}; el nombre y la descripción nuevos son
+# los de `FABRICA`, `ESTRUCTURA` y `temas_propios`. Lo aplica una vez `nombrar_recibidos` (lo renombrado a mano se respeta).
+NOMBRES_RECIBIDOS = {
+    "recibidos": ("Recibidos · Entidades nacionales",),
+    "recibidos-congreso": ("Recibidos · Congreso",),
+    "recibidos-fisico": ("Recibidos · Documentos en físico",),
+    "recibidos-region": ("Recibidos · Región",),
+}
+# El tema de los vencidos (2026-11-23, Edison: «los vencidos tapaban lo importante en Recibidos»; lo agendado, solo en
+# «Agenda»): «Atendidos · Agendados» se vuelve «Notificaciones · Plazos». {clave: (nombres viejos de fábrica)}; el nombre y la
+# descripción nuevos, los de `FABRICA`. Lo aplica una vez `nombrar_notificaciones` (lo renombrado a mano se respeta).
+NOMBRES_NOTIFICACIONES = {"atendidos-agendados": ("Atendidos · Agendados",)}
+# Nombre y descripción del tablero (los temas que ya existían: solo si conservan el nombre de fábrica).
+TABLERO = {
+    "recibidos": ("Mesa de Partes", "Recibidos por atender",
+                  "Lo que llega a Mesa de Partes y espera respuesta: un aviso por documento, con su responsable y su plazo; al "
+                  "responderlo pasa a «Recibidos atendidos» (lo publica el sistema)."),
+    "borradores": ("Borradores y revisión", "En revisión",
+                   "Lo que pasa a revisión u observado (lo publica el sistema); al aprobarse pasa a «Por firmar y enviar». "
+                   "También los borradores que se comentan entre todos."),
+    "documentos-listos": ("Documentos listos", "Por firmar y enviar",
+                          "Lo numerado que espera la firma y lo firmado que espera salir; al enviarse pasa a «Enviados» (lo publica el sistema)."),
+    "documentos-enviados": ("Documentos enviados", "Enviados",
+                            "Lo que salió de la entidad y espera respuesta; con la primera actuación pasa a «En seguimiento» (lo publica el sistema)."),
+    "seguimiento": ("Seguimiento de documentos", "En seguimiento",
+                    "Lo enviado con actuaciones o con el estado del trámite: un aviso por documento, siempre el último (lo publica el sistema)."),
+}
+# Los temas que se ARCHIVAN en el tablero (su lugar lo toma otro): «Documentos» → «Por firmar y enviar».
+ARCHIVADOS_TABLERO = ("documentos",)
+# Un aviso vivo por cosa (documento, recibido, evento) en cada FLUJO: al publicarse el nuevo, el anterior de la misma
+# entidad en cualquier tema del flujo se retira (aquí y en Telegram). En `UN_SOLO_AVISO` queda solo el último del tema.
+# «atendidos-agendados» salió del flujo de recibidos el 2026-11-23: es «Notificaciones · Plazos» y su resumen no reemplaza el
+# aviso de llegada de ningún recibido.
+FLUJOS = {
+    "recibidos": ("recibidos", "recibidos-region", "recibidos-fisico", "recibidos-congreso", "recibidos-atendidos",
+                  "atendidos-conocimiento", "respuestas-congreso", "respuestas-externas", "respuestas-pedidos"),
+    "documentos": ("borradores", "documentos", "documentos-listos", "documentos-enviados", "seguimiento"),
+    "agenda": ("agenda",),
+    # La solicitud por confirmar que se mueve de fecha (2026-11-24): queda solo la de la fecha nueva.
+    "solicitudes": ("solicitudes-reunion",),
+    "pleno": ("pleno",),
+    "comisiones": ("comisiones",),
+    "tareas": ("tareas",),
+}
+FLUJO_DE = {clave: flujo for flujo, claves in FLUJOS.items() for clave in claves}
+UN_SOLO_AVISO = ("programacion",)
+# El orden de cada sección: el del flujo (la web lo sigue; lo demás, después, por actividad).
+ORDEN_TEMAS = ("general", "coordinacion", "directorio", "qillqa-novedades",
+               "recibidos", "recibidos-region", "recibidos-fisico", "recibidos-congreso", "recibidos-atendidos", "atendidos-agendados",
+               "atendidos-conocimiento",
+               "borradores", "documentos-listos", "documentos-enviados", "seguimiento", "respuestas-congreso", "respuestas-externas",
+               "respuestas-pedidos", "documentos",
+               "programacion", "agenda", "solicitudes-reunion", "reuniones", "tareas", "plazos",
+               "pleno", "comisiones", "proyectos", "analisis-pl", "bancada", "grupo-parlamentario",
+               "inteligencia", "normas-del-dia", "congreso-proyectos", "cuadernos",
+               "analisis-presupuestal", "inversion-cui", "observatorio",
+               "representacion", "atencion", "denuncias",
+               "noticias", "noticias-nacionales", "noticias-internacionales", "prensa", "prensa-disenos", "prensa-videos",
+               "prensa-transmisiones", "prensa-medios", "fotos-oficiales", "fotos", "radio",
+               "herramientas-pdf", "herramientas-descargas", "herramientas-transcribir", "herramientas-imagenes", "consultas")
 # Temas PROPIOS de la entidad (2026-10-18, Edison: «crear los temas propios de la entidad: la bancada, el
 # grupo parlamentario, el programa de radio y Denuncias»). El lugar es genérico; el NOMBRE con que el
 # despacho los llama llega del .env (NOMBRE_BANCADA, NOMBRE_GRUPO_PARLAMENTARIO, NOMBRE_PROGRAMA_RADIO):
 # nada de la entidad en el código (D13). Se siembran una vez, por clave; después se renombran en la web.
+
+
+def nombre_region() -> str:
+    """«Recibidos · Región Ayacucho»: el nombre del tema de la región, con el departamento del .env (DEPARTAMENTO_DESPACHO)."""
+    return "Recibidos · Región " + config.departamento_despacho if config.departamento_despacho else "Recibidos · Región"
 
 
 def temas_propios() -> list[dict]:
@@ -89,20 +284,38 @@ def temas_propios() -> list[dict]:
          "descripcion": "El grupo parlamentario: convocatorias, agenda, vocerías y decisiones del grupo."},
         {"clave": "radio", "nombre": config.nombre_programa_radio or "Programa de radio",
          "descripcion": "El programa de radio: temas de la semana, invitados, guion y transmisión."},
+        {"clave": "recibidos-region", "nombre": nombre_region(),
+         "descripcion": "Lo que envía quien tiene su sede en la región y espera respuesta (lo publica el sistema)."},
         {"clave": "denuncias", "nombre": "Denuncias",
          "descripcion": "Denuncias de la ciudadanía: cada caso, sus pruebas y lo que se hace (fiscalización, oficios)."},
     ]
 # Sección de la lista de cada tema de fábrica (`canales.categoria`). Lo que crea quien administra elige
 # la suya; un tema sin sección va a «Otros temas». `mesa-de-partes` por si el canal cambia de clave.
-CATEGORIAS = ("Equipo", "Documentos", "Agenda", "Legislativo", "Prensa y medios", "Representación")
+CATEGORIAS = ("Equipo", "Mesa de Partes", "Documentos", "Agenda", "Legislativo", "Inteligencia Legislativa", "Presupuesto y datos",
+              "Representación", "Prensa y medios", "Herramientas")
 CATEGORIA_FABRICA = {
     "general": "Equipo", "atencion": "Representación", "representacion": "Representación",
-    "recibidos": "Documentos", "mesa-de-partes": "Documentos", "documentos": "Documentos", "documentos-listos": "Documentos",
+    # Lo que llega, en su sección (2026-11-09): «Mesa de Partes»; «Documentos» queda para lo que sale.
+    "recibidos": "Mesa de Partes", "mesa-de-partes": "Mesa de Partes", "recibidos-atendidos": "Mesa de Partes",
+    "documentos": "Documentos", "documentos-listos": "Documentos",
     "documentos-enviados": "Documentos", "seguimiento": "Documentos", "borradores": "Documentos",
     "agenda": "Agenda", "programacion": "Agenda", "reuniones": "Agenda",
     "proyectos": "Legislativo", "pleno": "Legislativo", "comisiones": "Legislativo",
     "prensa": "Prensa y medios", "noticias": "Prensa y medios", "fotos": "Prensa y medios",
     "bancada": "Legislativo", "grupo-parlamentario": "Legislativo", "radio": "Prensa y medios", "denuncias": "Representación",
+    "inteligencia": "Inteligencia Legislativa", "observatorio": "Presupuesto y datos", "tareas": "Agenda",
+    "coordinacion": "Equipo", "directorio": "Equipo", "qillqa-novedades": "Equipo",
+    "recibidos-region": "Mesa de Partes", "recibidos-fisico": "Mesa de Partes", "recibidos-congreso": "Mesa de Partes",
+    "atendidos-agendados": "Mesa de Partes", "atendidos-conocimiento": "Mesa de Partes",
+    "respuestas-congreso": "Documentos", "respuestas-externas": "Documentos", "respuestas-pedidos": "Documentos",
+    "solicitudes-reunion": "Agenda", "plazos": "Agenda", "analisis-pl": "Legislativo",
+    "normas-del-dia": "Inteligencia Legislativa", "congreso-proyectos": "Inteligencia Legislativa", "cuadernos": "Inteligencia Legislativa",
+    "analisis-presupuestal": "Presupuesto y datos", "inversion-cui": "Presupuesto y datos",
+    "noticias-nacionales": "Prensa y medios", "noticias-internacionales": "Prensa y medios", "prensa-disenos": "Prensa y medios",
+    "prensa-videos": "Prensa y medios", "prensa-transmisiones": "Prensa y medios", "prensa-medios": "Prensa y medios",
+    "fotos-oficiales": "Prensa y medios",
+    "herramientas-pdf": "Herramientas", "herramientas-descargas": "Herramientas", "herramientas-transcribir": "Herramientas",
+    "herramientas-imagenes": "Herramientas", "consultas": "Herramientas",
 }
 EMOJIS = ("👍", "❤️", "👏", "✅", "👀", "😂", "🙏", "⚠️")
 
@@ -162,6 +375,48 @@ async def nombres_vigentes(claves: set[str]) -> dict[str, str]:
 
     etiquetas = opcional("etiquetas.v1")
     return await etiquetas.de(set(claves)) if etiquetas is not None and claves else {}
+
+
+async def cortas_vigentes(claves: set[str]) -> dict[str, str]:
+    """El código vigente de lo vinculado («pl:3» → su código), por «etiquetas.v1».cortas_de; {} si no está."""
+    from tiqsi.modulo import opcional
+
+    etiquetas = opcional("etiquetas.v1")
+    if etiquetas is None or not claves or not hasattr(etiquetas, "cortas_de"):
+        return {}
+    return await etiquetas.cortas_de(set(claves))
+
+
+def nombre_de_proyecto(nombre: str, corta: str, larga: str) -> str:
+    """El nombre que el chat muestra del canal de un proyecto de ley (2026-11-12, «Todo vinculado, lo que falta»). Se creó
+    como «<código> · <título>» (`Proyecto.tsx`) y quedaba copiado; si sigue siendo ese (su código o su título de entonces
+    es aún el de hoy), se muestra con los VIGENTES: el número oficial que llegó, el título corregido. Otro nombre (lo
+    renombró una persona) queda. `corta` y `larga`: «etiquetas.v1» del `pl:N` («<código>» y «<código> — <título>», o el
+    título solo si no tiene código). Pura."""
+    if " · " not in (nombre or "") or not larga:
+        return nombre
+    codigo_viejo, titulo_viejo = (x.strip() for x in nombre.split(" · ", 1))
+    codigo = corta if corta and larga.startswith(f"{corta} — ") else ""
+    titulo = larga[len(codigo) + 3:] if codigo else larga
+    if titulo_viejo and titulo and (titulo_viejo.startswith(titulo) or titulo.startswith(titulo_viejo)):
+        titulo = titulo_viejo if len(titulo_viejo) > len(titulo) else titulo   # el título de entonces, si «larga» lo corta
+    elif codigo_viejo != codigo:
+        return nombre   # ni el código ni el título son los de hoy: no se sabe si es el de entonces
+    return (f"{codigo} · {titulo}" if codigo else titulo)[:120]
+
+
+async def vigentes_seguro(claves: set[str]) -> dict[str, str]:
+    """`nombres_vigentes` para lo que se difunde en vivo (2026-11-12, «Todo vinculado, lo que falta»): un mensaje nuevo o
+    puesto al día lleva su `entidad_etiqueta` como la lista, y la web no se queda con la vieja. Si el anfitrión no responde,
+    se anota y el mensaje sale sin ella (la web muestra la clave)."""
+    claves = {c for c in claves if c}
+    if not claves:
+        return {}
+    try:
+        return await nombres_vigentes(claves)
+    except Exception:  # noqa: BLE001
+        log.warning("No se pudieron nombrar %s para el mensaje en vivo.", sorted(claves)[:5], exc_info=True)
+        return {}
 
 
 def tarjeta_anuncio(texto: str) -> dict:
@@ -241,6 +496,10 @@ async def sembrar_fabrica(sesion: AsyncSession) -> int:
     for clave, cat in CATEGORIA_FABRICA.items():
         await sesion.execute(update(Canal).where(Canal.clase == "tema", Canal.clave == clave, Canal.categoria == "").values(categoria=cat))
     await _ordenar_temas_viejos(sesion, recien)
+    await reorganizar_temas(sesion)
+    await aplicar_estructura(sesion)
+    await nombrar_recibidos(sesion)
+    await nombrar_notificaciones(sesion)
     if "denuncias" in recien:
         await sesion.execute(update(Canal).where(Canal.clase == "tema", Canal.clave == "atencion",
                                                  Canal.descripcion == "Pedidos de la ciudadanía, denuncias y acceso a la información pública.")
@@ -282,6 +541,264 @@ async def _ordenar_temas_viejos(sesion: AsyncSession, recien: set[str]) -> None:
                              .values(descripcion="Cada documento numerado (lo publica el sistema); lo firmado y lo enviado, en sus temas."))
     if recien:
         await guardar(sesion, BANDEJA, "conversaciones.temas_nuevos", {"claves": sorted(recien)}, origen="chat")
+
+
+async def reorganizar_temas(sesion: AsyncSession) -> dict:
+    """UNA VEZ (2026-11-09, ajuste `chat_tablero`): los temas de documentos como un tablero (`TABLERO`): nombres y
+    descripciones nuevos (si conservan el de fábrica), «recibidos» a la sección «Mesa de Partes», «Documentos»
+    archivado; y la LIMPIEZA de lo viejo: en cada flujo queda solo el último aviso del sistema de cada entidad, y en la
+    programación solo el último. Lo retirado se anota (ids) en el ajuste para poder deshacerlo
+    (`UPDATE mensajes SET eliminado_en = NULL WHERE id = ANY(…)`). A Qillqa le avisa por la bandeja
+    («conversaciones.temas_nuevos» con `tablero`), que mueve sus reglas. → {renombrados, archivados, retirados}."""
+    fila = await sesion.get(AjusteRimay, "chat_tablero")
+    if fila is not None:
+        return {}
+    renombrados = archivados = 0
+    for clave, (viejo, nuevo, descripcion) in TABLERO.items():
+        r = await sesion.execute(update(Canal).where(Canal.clase == "tema", Canal.clave == clave, Canal.nombre == viejo)
+                                 .values(nombre=nuevo, descripcion=descripcion))
+        renombrados += r.rowcount or 0
+    await sesion.execute(update(Canal).where(Canal.clase == "tema", Canal.clave.in_(("recibidos", "recibidos-atendidos")),
+                                             Canal.categoria == "Documentos").values(categoria="Mesa de Partes"))
+    for clave in ARCHIVADOS_TABLERO:
+        r = await sesion.execute(update(Canal).where(Canal.clase == "tema", Canal.clave == clave, Canal.archivado.is_(False))
+                                 .values(archivado=True))
+        archivados += r.rowcount or 0
+    retirados = await _limpiar_tablero(sesion)
+    sesion.add(AjusteRimay(clave="chat_tablero", valor={"renombrados": renombrados, "archivados": archivados, "retirados": retirados,
+                                                        "en": datetime.now(timezone.utc).isoformat()}))
+    await guardar(sesion, BANDEJA, "conversaciones.temas_nuevos", {"claves": ["recibidos-atendidos"], "tablero": True}, origen="chat")
+    log.info("Temas en tablero: %s renombrados, %s archivados, %s avisos viejos retirados.", renombrados, archivados, len(retirados))
+    return {"renombrados": renombrados, "archivados": archivados, "retirados": retirados}
+
+
+async def aplicar_estructura(sesion: AsyncSession) -> dict:
+    """UNA VEZ (2026-11-09, ajuste `chat_estructura`): los temas que ya existían toman su nombre, su descripción y su
+    sección de la estructura completa (`ESTRUCTURA`), solo si conservan un nombre de fábrica; lo que alguien renombró, se
+    respeta. Lo cambiado se anota en el ajuste ({clave: [nombre de antes, sección de antes]}) para poder deshacerlo."""
+    if await sesion.get(AjusteRimay, "chat_estructura") is not None:
+        return {}
+    antes: dict[str, list[str]] = {}
+    for clave, (viejos, nombre, descripcion, seccion) in ESTRUCTURA.items():
+        c = (await sesion.execute(select(Canal).where(Canal.clase == "tema", Canal.clave == clave))).scalar_one_or_none()
+        if c is None or c.nombre not in viejos:
+            continue
+        antes[clave] = [c.nombre, c.categoria or ""]
+        c.nombre = nombre
+        if descripcion:
+            c.descripcion = descripcion
+        if seccion:
+            c.categoria = seccion
+    sesion.add(AjusteRimay(clave="chat_estructura", valor={"antes": antes, "en": datetime.now(timezone.utc).isoformat()}))
+    await sesion.commit()
+    log.info("Estructura de temas: %s temas con su nombre nuevo.", len(antes))
+    return antes
+
+
+def nombres_de_recibidos() -> dict[str, tuple[str, str]]:
+    """{clave: (nombre, descripción)} de los cuatro temas de lo que llega, como los deja la estructura vigente (pura)."""
+    de_fabrica = {t["clave"]: (t["nombre"], t["descripcion"]) for t in FABRICA + temas_propios()}
+    salida = {clave: de_fabrica[clave] for clave in NOMBRES_RECIBIDOS if clave in de_fabrica}
+    _viejos, nombre, descripcion, _seccion = ESTRUCTURA["recibidos"]
+    salida["recibidos"] = (nombre, descripcion)
+    return salida
+
+
+async def nombrar_recibidos(sesion: AsyncSession) -> dict:
+    """UNA VEZ (2026-11-11, ajuste `chat_nombres_recibidos`): los cuatro temas de lo que llega toman su nombre nuevo
+    («Recibidos · Nacional», «Recibidos · Internos (Congreso)», «Recibidos · En físico», «Recibidos · Región <dep.>»), solo
+    si conservan un nombre de fábrica (`NOMBRES_RECIBIDOS`); lo que alguien renombró, se respeta. Telegram toma el nombre en
+    la próxima puesta al día de los temas. Lo cambiado se anota ({clave: [nombre de antes, descripción de antes]})."""
+    if await sesion.get(AjusteRimay, "chat_nombres_recibidos") is not None:
+        return {}
+    nuevos = nombres_de_recibidos()
+    antes: dict[str, list[str]] = {}
+    for clave, viejos in NOMBRES_RECIBIDOS.items():
+        nombre, descripcion = nuevos.get(clave, ("", ""))
+        c = (await sesion.execute(select(Canal).where(Canal.clase == "tema", Canal.clave == clave))).scalar_one_or_none()
+        if c is None or not nombre or c.nombre == nombre or c.nombre not in viejos:
+            continue
+        antes[clave] = [c.nombre, c.descripcion or ""]
+        c.nombre, c.descripcion = nombre, descripcion
+    sesion.add(AjusteRimay(clave="chat_nombres_recibidos", valor={"antes": antes, "en": datetime.now(timezone.utc).isoformat()}))
+    await sesion.commit()
+    log.info("Temas de recibidos: %s con su nombre nuevo.", len(antes))
+    return antes
+
+
+async def nombrar_notificaciones(sesion: AsyncSession) -> dict:
+    """UNA VEZ (2026-11-23, ajuste `chat_notificaciones_plazos`): «Atendidos · Agendados» toma su nombre nuevo, «Notificaciones ·
+    Plazos», y su descripción, solo si conserva el de fábrica (`NOMBRES_NOTIFICACIONES`). Telegram toma el nombre en la próxima
+    puesta al día de los temas (`telegram.sincronizar_temas`, al arrancar, por `editForumTopic`): sus mensajes viejos quedan
+    en el tema. Lo cambiado se anota ({clave: [nombre de antes, descripción de antes]})."""
+    if await sesion.get(AjusteRimay, "chat_notificaciones_plazos") is not None:
+        return {}
+    nuevos = {c["clave"]: (c["nombre"], c["descripcion"]) for c in FABRICA if c["clave"] in NOMBRES_NOTIFICACIONES}
+    antes: dict[str, list[str]] = {}
+    for clave, viejos in NOMBRES_NOTIFICACIONES.items():
+        nombre, descripcion = nuevos.get(clave, ("", ""))
+        c = (await sesion.execute(select(Canal).where(Canal.clase == "tema", Canal.clave == clave))).scalar_one_or_none()
+        if c is None or not nombre or c.nombre == nombre or c.nombre not in viejos:
+            continue
+        antes[clave] = [c.nombre, c.descripcion or ""]
+        c.nombre, c.descripcion = nombre, descripcion
+    sesion.add(AjusteRimay(clave="chat_notificaciones_plazos", valor={"antes": antes, "en": datetime.now(timezone.utc).isoformat()}))
+    await sesion.commit()
+    log.info("Tema de los plazos: %s con su nombre nuevo.", len(antes))
+    return antes
+
+
+async def _limpiar_tablero(sesion: AsyncSession) -> list[int]:
+    """Los avisos del sistema que sobran en el tablero (lo viejo de cada entidad en su flujo; la programación de otros
+    días), marcados como eliminados. Sin commit. → sus ids."""
+    canales = {c.id: c.clave for c in (await sesion.execute(select(Canal).where(
+        Canal.clase == "tema", Canal.clave.in_(list(FLUJO_DE) + list(UN_SOLO_AVISO))))).scalars()}
+    if not canales:
+        return []
+    filas = (await sesion.execute(select(Mensaje.id, Mensaje.canal_id, Mensaje.entidad).where(
+        Mensaje.canal_id.in_(list(canales)), Mensaje.autor_id.is_(None), Mensaje.eliminado_en.is_(None), Mensaje.padre_id.is_(None),
+    ).order_by(Mensaje.id.desc()))).all()
+    vistos: set[tuple[str, str]] = set()
+    sobran: list[int] = []
+    for mid, cid, entidad in filas:
+        clave = canales[cid]
+        if clave in UN_SOLO_AVISO:
+            llave = ("solo", clave)
+        elif entidad:
+            llave = (FLUJO_DE[clave], entidad)
+        else:
+            continue
+        if llave in vistos:
+            sobran.append(mid)
+        else:
+            vistos.add(llave)
+    if sobran:
+        await sesion.execute(update(Mensaje).where(Mensaje.id.in_(sobran)).values(eliminado_en=datetime.now(timezone.utc)))
+    return sobran
+
+
+async def avisos_que_reemplaza(sesion: AsyncSession, canal: Canal, entidad: str, nuevo_id: int) -> list[Mensaje]:
+    """Los avisos del sistema que el nuevo (`nuevo_id`, en `canal`) deja atrás: los de la misma entidad en los temas
+    de su flujo, o, en un tema de un solo aviso, todos los anteriores del tema. Sin hilo (un aviso con respuestas en
+    hilo también se retira: el hilo queda con su padre)."""
+    if canal.clave in UN_SOLO_AVISO:
+        q = select(Mensaje).where(Mensaje.canal_id == canal.id)
+    elif canal.clave in FLUJO_DE and entidad:
+        ids = select(Canal.id).where(Canal.clase == "tema", Canal.clave.in_(FLUJOS[FLUJO_DE[canal.clave]]))
+        q = select(Mensaje).where(Mensaje.canal_id.in_(ids), Mensaje.entidad == entidad)
+    else:
+        return []
+    q = q.where(Mensaje.autor_id.is_(None), Mensaje.eliminado_en.is_(None), Mensaje.padre_id.is_(None), Mensaje.id != nuevo_id)
+    return list((await sesion.execute(q)).scalars())
+
+
+async def avisos_de_flujo(sesion: AsyncSession, entidad: str, flujo: str) -> list[Mensaje]:
+    """Los avisos del sistema vigentes de una entidad en los temas de un flujo (para retirarlos: el documento volvió a
+    borrador o se archivó)."""
+    if flujo not in FLUJOS or not entidad:
+        return []
+    ids = select(Canal.id).where(Canal.clase == "tema", Canal.clave.in_(FLUJOS[flujo]))
+    q = select(Mensaje).where(Mensaje.canal_id.in_(ids), Mensaje.entidad == entidad, Mensaje.autor_id.is_(None),
+                              Mensaje.eliminado_en.is_(None), Mensaje.padre_id.is_(None))
+    return list((await sesion.execute(q)).scalars())
+
+
+async def retirar(sesion: AsyncSession, mensajes: list[Mensaje], destino: str = "") -> int:
+    """Retira avisos del sistema: eliminados aquí (no se listan; la web los quita en vivo) y, en segundo plano, en
+    Telegram (`destino`: el tema al que pasó, para la línea que queda allá si Telegram no deja borrar). Hace commit."""
+    if not mensajes:
+        return 0
+    ahora = datetime.now(timezone.utc)
+    for m in mensajes:
+        m.eliminado_en = ahora
+    await sesion.commit()
+    por_canal: dict[int, list[int]] = {}
+    for m in mensajes:
+        por_canal.setdefault(m.canal_id, []).append(m.id)
+    for cid, ids in por_canal.items():
+        c = await sesion.get(Canal, cid)
+        if c is None:
+            continue
+        lectores = await lectores_de(sesion, c)
+        for mid in ids:
+            difusor.publicar(lectores, {"tipo": "mensaje_eliminado", "canal_id": cid, "mensaje_id": mid, "sistema": True})
+    copias = [dict(m.telegram) for m in mensajes if (m.telegram or {}).get("id")]
+    if copias:
+        from rimay import telegram as svc_telegram
+
+        if svc_telegram.activo():
+            svc_telegram.en_segundo_plano(svc_telegram.retirar_copias(copias, destino))
+    return len(mensajes)
+
+
+# --- fusionar dos temas (2026-11-09, Edison: «¿es posible fusionar topics sin eliminar ni perder información?») ------
+
+def puede_fusionar(origen: Canal, destino: Canal) -> str:
+    """Por qué NO se pueden fusionar (puro), o "" si se puede: dos temas distintos, abiertos y del mismo alcance; el
+    General no se disuelve en otro."""
+    if origen.id == destino.id:
+        return "Elija otro tema: es el mismo."
+    if origen.clase != "tema" or destino.clase != "tema":
+        return "Solo se fusionan temas (no grupos ni directos)."
+    if origen.archivado or destino.archivado:
+        return "Uno de los dos temas está archivado."
+    if origen.clave == "general":
+        return "El General no se fusiona en otro tema (fusione otro tema en el General)."
+    if origen.visibilidad != destino.visibilidad:
+        return "Uno es del equipo y el otro privado: no se mezclan."
+    return ""
+
+
+async def fusiones(sesion: AsyncSession) -> dict[str, int]:
+    """{id del tema fusionado: id del tema que lo absorbió} (ajuste `chat_fusiones`)."""
+    fila = await sesion.get(AjusteRimay, "chat_fusiones")
+    return {str(k): int(v) for k, v in ((fila.valor or {}) if fila else {}).items()}
+
+
+async def destino_vigente(sesion: AsyncSession, canal: Canal | None) -> Canal | None:
+    """El tema donde vive hoy lo de `canal`: él mismo o, si se fusionó, el que lo absorbió (siguiendo la cadena)."""
+    mapa, vistos = None, set()
+    while canal is not None and canal.archivado and canal.id not in vistos:
+        vistos.add(canal.id)
+        mapa = mapa if mapa is not None else await fusiones(sesion)
+        siguiente = mapa.get(str(canal.id))
+        if siguiente is None:
+            break
+        canal = await sesion.get(Canal, siguiente)
+    return canal
+
+
+async def fusionar(sesion: AsyncSession, origen: Canal, destino: Canal, usuario_id: int | None = None) -> dict:
+    """Fusiona `origen` en `destino` sin perder nada: sus mensajes (con hilos, archivos, reacciones y encuestas, que
+    cuelgan del mensaje) y sus integrantes pasan al destino; el origen queda ARCHIVADO, con una nota de adónde fue, y lo
+    que el sistema publicaba en él (sus reglas lo nombran por id o por clave) llega desde ahora al destino
+    (`destino_vigente`). Hace commit. → {mensajes, integrantes}."""
+    motivo = puede_fusionar(origen, destino)
+    if motivo:
+        raise ValueError(motivo)
+    mensajes = (await sesion.execute(update(Mensaje).where(Mensaje.canal_id == origen.id).values(canal_id=destino.id))).rowcount or 0
+    integrantes = (await sesion.execute(text(
+        # Todas las columnas obligatorias: en producción `ultimo_recibido_id` es NOT NULL sin valor por omisión (el ensayo
+        # sin integrantes no lo vio; la prueba en vivo del 2026-11-09, sí).
+        "INSERT INTO canal_miembros (canal_id, usuario_id, papel, ultimo_leido_id, ultimo_recibido_id, silenciado_hasta, unido_en) "
+        "SELECT :d, usuario_id, papel, 0, 0, silenciado_hasta, unido_en FROM canal_miembros WHERE canal_id = :o "
+        "ON CONFLICT (canal_id, usuario_id) DO NOTHING"), {"o": origen.id, "d": destino.id})).rowcount or 0
+    hoy = datetime.now(timezone.utc).astimezone().strftime("%d/%m/%Y")
+    origen.descripcion = f"Fusionado en «{destino.nombre}» el {hoy}. " + (origen.descripcion or "")
+    origen.archivado = True
+    if origen.ultimo_mensaje_en and (destino.ultimo_mensaje_en is None or origen.ultimo_mensaje_en > destino.ultimo_mensaje_en):
+        destino.ultimo_mensaje_en = origen.ultimo_mensaje_en
+    mapa = await fusiones(sesion)
+    mapa[str(origen.id)] = destino.id
+    fila = await sesion.get(AjusteRimay, "chat_fusiones")
+    if fila:
+        fila.valor = mapa
+    else:
+        sesion.add(AjusteRimay(clave="chat_fusiones", valor=mapa))
+    await sesion.commit()
+    log.info("Chat: tema «%s» fusionado en «%s» (%s mensajes, %s integrantes nuevos; por %s).", origen.nombre, destino.nombre,
+             mensajes, integrantes, usuario_id)
+    return {"mensajes": mensajes, "integrantes": integrantes}
 
 
 async def canales_de(sesion: AsyncSession, usuario: Usuario) -> list[dict]:
@@ -345,12 +862,16 @@ async def canales_de(sesion: AsyncSession, usuario: Usuario) -> list[dict]:
     salida = []
     ahora = datetime.now(timezone.utc)
     vigentes = await nombres_vigentes({c.entidad for c in canales if c.entidad})
+    de_proyecto = {c.entidad for c in canales if c.clase == "tema" and (c.entidad or "").startswith("pl:")}
+    cortas = await cortas_vigentes(de_proyecto) if de_proyecto else {}
     for c in canales:
         u = ultimos.get(c.id)
         mi = miembros.get(c.id)
         silenciado = bool(mi and mi.silenciado_hasta and mi.silenciado_hasta > ahora)
         salida.append({
-            **canal_dict(c), "nombre": otros.get(c.id, c.nombre or NOTAS_PROPIAS) if c.clase == "directo" else c.nombre,
+            **canal_dict(c), "nombre": otros.get(c.id, c.nombre or NOTAS_PROPIAS) if c.clase == "directo"
+            else nombre_de_proyecto(c.nombre, cortas.get(c.entidad, ""), vigentes.get(c.entidad, "")) if c.entidad in de_proyecto
+            else c.nombre,
             "miembro": c.id in miembros, "papel": miembros[c.id].papel if c.id in miembros else "",
             "silenciado": silenciado, "silenciado_hasta": mi.silenciado_hasta.isoformat() if silenciado else None,
             "no_leidos": no_leidos.get(c.id, 0), "entidad_etiqueta": vigentes.get(c.entidad, ""),
@@ -361,12 +882,13 @@ async def canales_de(sesion: AsyncSession, usuario: Usuario) -> list[dict]:
 
 
 _NEGRITA = re.compile(r"(^|[^\w*])\*(?=\S)([^*\n]*?\S)\*(?![\w*])")
+_CURSIVA = re.compile(r"(^|[^\w_])_(?=\S)([^_\n]*?\S)_(?![\w_])")
 
 
 def texto_llano(texto: str) -> str:
-    """El texto en una línea, sin los asteriscos de la *negrita* (lista de chats y avisos push): los
+    """El texto en una línea, sin los asteriscos de la *negrita* ni los guiones de la _cursiva_ (lista de chats y avisos push): los
     saltos de un mensaje escrito como en Telegram pasan a « · »."""
-    t = _NEGRITA.sub(r"\1\2", texto or "")
+    t = _CURSIVA.sub(r"\1\2", _NEGRITA.sub(r"\1\2", texto or ""))
     return " · ".join(x.strip() for x in t.splitlines() if x.strip())
 
 
@@ -385,7 +907,13 @@ def vista_previa(texto: str, archivo: str = "", encuesta: bool = False) -> str:
 def canal_dict(c: Canal) -> dict:
     return {"id": c.id, "clase": c.clase, "nombre": c.nombre, "descripcion": c.descripcion, "entidad": c.entidad, "padre_id": c.padre_id,
             "visibilidad": c.visibilidad, "clave": c.clave, "archivado": c.archivado, "creado_por": c.creado_por,
-            "categoria": c.categoria or CATEGORIA_FABRICA.get(c.clave, "")}
+            "categoria": seccion_de(c), "en_telegram": c.en_telegram is not False}
+
+
+def seccion_de(c) -> str:
+    """La sección de un tema: la suya, la de fábrica o, para el tema de una comisión, «Legislativo»."""
+    clave = getattr(c, "clave", "") or ""
+    return (getattr(c, "categoria", "") or "").strip() or CATEGORIA_FABRICA.get(clave, "") or ("Legislativo" if clave.startswith("comision:") else "")
 
 
 async def nombres_usuarios(sesion: AsyncSession, ids: set[int]) -> dict[int, str]:
@@ -448,10 +976,14 @@ async def avisar_en_la_campana(sesion: AsyncSession, usuario_id: int | None, tex
 async def publicar(sesion: AsyncSession, canal: Canal, *, autor: Usuario | None, texto: str, padre_id: int | None = None,
                    entidad: str = "", evento_sistema_id: int | None = None, acciones: list[dict] | None = None,
                    archivos: list[dict] | None = None, difundir: bool = True, tarjeta: dict | None = None,
-                   responde_a_id: int | None = None) -> Mensaje:
+                   responde_a_id: int | None = None, alertar: bool = True) -> Mensaje:
     """Escribe el mensaje, resuelve menciones (aviso en la campana), cuenta la respuesta en el
     padre, actualiza el canal y lo difunde en vivo a quien lo lee. Sin commit. Al difundir, lo
-    marca como recibido por quien tiene el socket abierto (el segundo ✓) y avisa (`avisar`)."""
+    marca como recibido por quien tiene el socket abierto (el segundo ✓) y avisa (`avisar`).
+
+    `alertar=False` (2026-11-10, revisión: lo que se le pide al asistente y lo que contesta): se ve en el canal y en su
+    contador, pero no suena ni manda push ni deja aviso en la campana de nadie. Una consulta es de quien pregunta: sus
+    recibidos no llegan al bolsillo de la otra persona de un directo ni de todo un tema."""
     por_cuenta = {c["usuario"].lower(): c for c in await cuentas() if c.get("activo") and c.get("usuario")}
     mencionados = menciones(texto, set(por_cuenta))
     m = Mensaje(canal_id=canal.id, autor_id=autor.id if autor else None, padre_id=padre_id, responde_a_id=responde_a_id, texto=(texto or "").strip(),
@@ -471,29 +1003,31 @@ async def publicar(sesion: AsyncSession, canal: Canal, *, autor: Usuario | None,
         if mi:
             mi.ultimo_leido_id = m.id
     quien = autor.nombre_completo if autor else "El sistema"
-    for cuenta in mencionados:
+    for cuenta in (mencionados if alertar else []):
         u = por_cuenta[cuenta]
         if not autor or u["id"] != autor.id:
             await avisar_en_la_campana(sesion, u["id"], f"{quien} le mencionó en {canal.nombre or 'un chat'}: {m.texto[:140]}", "mencion",
                                        evitar=autor.id if autor else None, destino=f"chat:{canal.id}:{m.id}")
     # En un directo, la otra persona recibe un aviso en la campana (no está mirando el chat), salvo que lo silenciara.
-    if canal.clase == "directo" and autor:
+    if canal.clase == "directo" and autor and alertar:
         ahora = datetime.now(timezone.utc)
         for mb in (await sesion.execute(select(CanalMiembro).where(CanalMiembro.canal_id == canal.id))).scalars():
             if mb.usuario_id != autor.id and not (mb.silenciado_hasta and mb.silenciado_hasta > ahora):
                 await avisar_en_la_campana(sesion, mb.usuario_id, f"{quien}: {m.texto[:140]}", "chat", evitar=autor.id, destino=f"chat:{canal.id}:{m.id}")
     autores = await nombres_usuarios(sesion, {m.autor_id} if m.autor_id else set())
     if difundir:  # sin difundir: quien llama completa el mensaje (una encuesta) y lo difunde él
-        carga = {"tipo": "mensaje", "canal_id": canal.id, "mensaje": mensaje_dict(m, autores, [dict(a) for a in archivos or []])}
+        vigentes = await vigentes_seguro({m.entidad or ""})
+        carga = {"tipo": "mensaje", "canal_id": canal.id, "mensaje": {**mensaje_dict(m, autores, [dict(a) for a in archivos or []]),
+                                                                       "entidad_etiqueta": vigentes.get(m.entidad or "", "")}}
         lectores = await lectores_de(sesion, canal)
         difusor.publicar(lectores, carga)
         await avisar(sesion, canal, m, lectores, {por_cuenta[c]["id"] for c in mencionados}, quien if autor else (tarjeta or {}).get("firma", ""),
-                     (archivos or [{}])[0].get("nombre", "") if archivos else "")
+                     (archivos or [{}])[0].get("nombre", "") if archivos else "", alertar=alertar)
     return m
 
 
 async def avisar(sesion: AsyncSession, canal: Canal, m: Mensaje, lectores: set[int], mencionados: set[int], autor: str,
-                 archivo: str = "", encuesta: bool = False) -> None:
+                 archivo: str = "", encuesta: bool = False, alertar: bool = True) -> None:
     """Tras difundir un mensaje (2026-10-13): (1) quien tiene el socket abierto ya lo recibió en
     un dispositivo: segundo ✓ (`lecturas`); (2) a quien corresponde avisar (`destinatarios_chat`)
     y no tiene esa conversación a la vista: `{tipo: 'alerta'}` por el socket (la web suena con el
@@ -512,6 +1046,8 @@ async def avisar(sesion: AsyncSession, canal: Canal, m: Mensaje, lectores: set[i
     if cambios:
         difusor.publicar({mb.usuario_id for mb in filas} | ({m.autor_id} if m.autor_id else set()),
                          {"tipo": "lecturas", "canal_id": canal.id, "cambios": cambios})
+    if not alertar or en_pausa(canal.clase):   # el segundo ✓ sí; ni sonido ni push (`publicar`, `alertar`; grupos en pausa)
+        return
     miembros = {mb.usuario_id: bool(mb.silenciado_hasta and mb.silenciado_hasta > ahora) for mb in filas}
     # En un tema, «miembros» son quienes ya lo abrieron o escribieron en él (`unir`).
     destino = destinatarios_chat(clase=canal.clase, autor_id=m.autor_id, miembros=miembros, mencionados=mencionados, lectores=lectores)
@@ -619,14 +1155,52 @@ async def marcar_leido(sesion: AsyncSession, canal: Canal, usuario: Usuario, men
     return None
 
 
-async def buscar(sesion: AsyncSession, usuario: Usuario, q: str, limite: int = 30) -> list[dict]:
-    """Búsqueda de texto completo en español sobre los canales que la persona ve."""
-    visibles = [c["id"] for c in await canales_de(sesion, usuario)]
+# Búsqueda sin tildes y por comienzo de palabra (2026-11-13, Edison desde el celular: «presupu» no hallaba
+# «Presupuesto»). No hay extensión `unaccent`: la columna se pasa por `translate(lower(…))` con estas dos tiras y el
+# término se normaliza igual aquí (`terminos_busqueda`). Las mayúsculas con tilde van también por si la base usa el
+# locale C, donde `lower()` solo baja las letras ASCII.
+_TILDES_DE = "áéíóúüñàèìòùÁÉÍÓÚÜÑÀÈÌÒÙ"
+_TILDES_A = "aeiouunaeiouaeiouunaeiou"
+_MAX_TERMINOS = 8
+
+
+def terminos_busqueda(q: str) -> list[str]:
+    """Las palabras de una búsqueda, sin tildes, en minúscula y solo con letras y cifras (así van seguras dentro de una
+    expresión regular); sin repetir y como mucho `_MAX_TERMINOS`. «Presupuesto  ÑANDÚ» → ["presupuesto", "nandu"]."""
+    plano = "".join(ch for ch in unicodedata.normalize("NFD", q.lower()) if not unicodedata.combining(ch))
+    vistos: list[str] = []
+    for palabra in re.findall(r"[a-z0-9]+", plano):
+        if palabra not in vistos:
+            vistos.append(palabra)
+    return vistos[:_MAX_TERMINOS]
+
+
+def condicion_busqueda(q: str):
+    """La condición SQL de `buscar`: TODAS las palabras al comienzo de una palabra del texto (sin tildes), o el texto
+    completo en español de siempre (que además encuentra las otras formas: «documentos» por «documento»)."""
+    completo = text("to_tsvector('spanish', mensajes.texto) @@ plainto_tsquery('spanish', :q)").bindparams(q=q)
+    terminos = terminos_busqueda(q)
+    if not terminos:
+        return completo
+    # `\m` es el comienzo de palabra en las expresiones regulares de PostgreSQL; el término solo trae [a-z0-9].
+    columna = f"translate(lower(mensajes.texto), '{_TILDES_DE}', '{_TILDES_A}')"
+    partes = [text(f"{columna} ~ :t{i}").bindparams(**{f"t{i}": "\\m" + t}) for i, t in enumerate(terminos)]
+    return or_(and_(*partes), completo)
+
+
+async def buscar(sesion: AsyncSession, usuario: Usuario, q: str, limite: int = 50, solo_publicos: bool = False) -> list[dict]:
+    """Búsqueda en los canales que la persona ve: sin tildes ni mayúsculas, por comienzo de palabra y con todas las
+    palabras (`condicion_busqueda`), lo más reciente primero y como mucho `limite`. `solo_publicos` (el bot de Telegram,
+    2026-11-09, Edison: «el bot no debe tener acceso, bajo ninguna circunstancia, a los chats directos ni a mis notas»):
+    solo los temas abiertos al equipo, nunca un directo, un grupo, un tema privado ni «Mis notas»."""
+    # La persona no busca en los grupos en pausa (2026-11-23); el bot, solo en los temas abiertos.
+    visibles = [c["id"] for c in await canales_de(sesion, usuario)
+                if ((c.get("clase") == "tema" and c.get("visibilidad") == "equipo" and not c.get("archivado"))
+                    if solo_publicos else not en_pausa(c.get("clase")))]
     if not visibles or not q.strip():
         return []
     filas = (await sesion.execute(
-        select(Mensaje).where(Mensaje.canal_id.in_(visibles), Mensaje.eliminado_en.is_(None),
-                              text("to_tsvector('spanish', mensajes.texto) @@ plainto_tsquery('spanish', :q)")).params(q=q)
+        select(Mensaje).where(Mensaje.canal_id.in_(visibles), Mensaje.eliminado_en.is_(None), condicion_busqueda(q))
         .order_by(Mensaje.id.desc()).limit(limite)
     )).scalars().all()
     autores = await nombres_usuarios(sesion, {m.autor_id for m in filas if m.autor_id})
@@ -634,8 +1208,19 @@ async def buscar(sesion: AsyncSession, usuario: Usuario, q: str, limite: int = 3
 
 
 async def total_no_leidos(sesion: AsyncSession, usuario: Usuario) -> int:
-    """Para el contador junto a la campana: los canales silenciados no suman."""
-    return sum(c["no_leidos"] for c in await canales_de(sesion, usuario) if not c.get("silenciado"))
+    """Para el contador junto a la campana: los canales silenciados no suman, ni los grupos en pausa."""
+    return sum(c["no_leidos"] for c in solo_activos(await canales_de(sesion, usuario)) if not c.get("silenciado"))
+
+
+def en_pausa(clase: str | None) -> bool:
+    """¿Este canal está en pausa? Con `chat_grupos_en_pausa` (2026-11-23), todo lo que no es un directo: los grupos y los
+    temas. Los directos y «Mis notas» siguen activos."""
+    return bool(config.chat_grupos_en_pausa) and (clase or "") != "directo"
+
+
+def solo_activos(lista: list[dict]) -> list[dict]:
+    """La lista de canales sin los que están en pausa (pura salvo la configuración)."""
+    return [c for c in lista if not en_pausa(c.get("clase"))]
 
 
 # --- adjuntos subidos desde el chat (2026-10-12, fase 9.1) -------------------------------------------
@@ -675,6 +1260,60 @@ def guardar_archivo(origen, nombre: str) -> tuple[str, str, int]:
     else:
         Path(origen).unlink(missing_ok=True)
     return str(destino.relative_to(raiz())), sha, destino.stat().st_size
+
+
+# Lo que se copia cuando el enlace duro no se puede (otro disco): solo imágenes pequeñas; un PDF grande no se duplica.
+COPIABLES = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg")
+MAX_COPIA = 2 * 1024 * 1024
+
+
+def copiar_archivo(origen, nombre: str) -> tuple[str, str, int] | None:
+    """Como `guardar_archivo`, pero sin mover (2026-11-12): los adjuntos de un aviso de módulo (los gráficos del
+    Observatorio, el PDF del «Enviado», los anexos de un recibido) siguen siendo de quien los manda, y Telegram los lee
+    después desde su ruta. Va como ENLACE DURO, que no ocupa disco (está al 96 %); si el enlace no se puede (otro sistema
+    de archivos, permisos), solo se copia una imagen de hasta `MAX_COPIA`, y lo demás se omite: el mensaje lo nombra en
+    el texto y Telegram sigue usando el original. Si ya está en la carpeta del mes (mismo sha y nombre), no hace nada.
+    → (ruta relativa, sha256, bytes) o None si no existe, pasa de `MAX_ADJUNTO` o no se pudo enlazar ni copiar."""
+    import hashlib
+    import os
+    import re as _re
+    import shutil
+    from datetime import date
+    from pathlib import Path
+
+    p = Path(str(origen or ""))
+    if not p.is_file() or p.stat().st_size > MAX_ADJUNTO:
+        return None
+    h = hashlib.sha256()
+    with p.open("rb") as fh:
+        for trozo in iter(lambda: fh.read(1024 * 1024), b""):
+            h.update(trozo)
+    sha = h.hexdigest()
+    limpio = _re.sub(r"[^\w.\-() ]+", "_", Path(nombre or p.name).name)[:150] or "archivo"
+    carpeta = raiz() / "chat" / date.today().strftime("%Y-%m")
+    carpeta.mkdir(parents=True, exist_ok=True)
+    destino = carpeta / f"{sha[:8]}_{limpio}"
+    if not destino.exists():
+        try:
+            os.link(p, destino)
+        except OSError:
+            if p.suffix.lower() not in COPIABLES or p.stat().st_size > MAX_COPIA:
+                log.info("El adjunto %s no se enlazó al chat (otro disco) ni se copia: queda solo en Telegram.", p.name)
+                return None
+            shutil.copy2(str(p), str(destino))
+    return str(destino.relative_to(raiz())), sha, destino.stat().st_size
+
+
+def archivos_de_adjuntos(adjuntos: list[dict] | None) -> list[dict]:
+    """Los adjuntos [{nombre, ruta}] de un aviso de módulo como archivos del mensaje en la web (copiados al chat); los que
+    no existen o pasan del límite se omiten."""
+    salida = []
+    for a in adjuntos or []:
+        hecho = copiar_archivo(a.get("ruta"), str(a.get("nombre") or ""))
+        if hecho is not None:
+            relativa, sha, n = hecho
+            salida.append({"archivo": relativa, "nombre": str(a.get("nombre") or relativa.rsplit("/", 1)[-1])[:300], "bytes": n, "sha256": sha})
+    return salida
 
 
 def registro():

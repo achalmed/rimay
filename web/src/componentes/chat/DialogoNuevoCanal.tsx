@@ -4,7 +4,7 @@
  * administra, un tema abierto a todo el equipo (`POST /api/chat/canales`). Los contactos van
  * por orden alfabético con buscador arriba y avatar en el color de cada persona (fase 9.4).
  * Un tema elige su sección de la lista (2026-10-13): una de las de siempre o una nueva («Bancada»,
- * «Radio»…), así lo propio del despacho se crea aquí, como dato, sin tocar el código.
+ * «Radio»…), así lo propio de la entidad se crea aquí, como dato, sin tocar el código.
  */
 import { useEffect, useState } from 'react'
 import Autocomplete from '@mui/material/Autocomplete'
@@ -118,7 +118,7 @@ export default function DialogoNuevoCanal({ abierto, equipo, esAdmin, alCerrar, 
                     <AvatarPersona id={p.id} nombre={p.nombre} tamano={42} />
                   </Badge>
                   <Box sx={{ minWidth: 0, flex: 1 }}>
-                    <Typography sx={{ fontSize: 15 }} noWrap>{p.nombre}</Typography>
+                    <Typography sx={{ fontSize: 16 }} noWrap>{p.nombre}</Typography>
                     <Typography variant="caption" color="text.secondary" noWrap component="div">{p.cargo || `@${p.cuenta}`}</Typography>
                   </Box>
                 </ButtonBase>

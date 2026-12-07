@@ -13,8 +13,12 @@
  *
  * Lo que un mensaje ofrece (`acciones`) se ejecuta aquí: `registrar` → `POST
  * /mensajes/{id}/registrar`; `archivo_a_recibidos` / `archivo_a_mediateca` → `POST
- * /archivos/{id}/registrar`; la respuesta se muestra como aviso y el sistema publica además
- * su mensaje. Los archivos del dispositivo suben con `subirConProgreso` a
+ * /archivos/{id}/registrar`; `herramienta` (un tema de Herramientas) → `POST
+ * /mensajes/{id}/herramienta`; la respuesta se muestra como aviso y el sistema publica además
+ * su mensaje. Los botones del bot (2026-11-10): `orden` envía su texto al canal como un mensaje
+ * más (por `enviar`, al hilo si lo hay) y `operacion` confirma o cancela con `POST
+ * /operaciones/{id}` y `{decision}`; el resultado llega como mensaje y el servidor quita los
+ * botones con `mensaje_editado`. Los archivos del dispositivo suben con `subirConProgreso` a
  * `POST /canales/{id}/archivos` (una nota de voz, con su `duracion_ms`).
  *
  * Fase 9.6: las encuestas se votan y se cierran aquí (`POST /encuestas/{id}/voto|cerrar`; los
@@ -48,8 +52,10 @@ import TextField from '@mui/material/TextField'
 import Tooltip from '@mui/material/Tooltip'
 import Typography from '@mui/material/Typography'
 import ArchiveOutlinedIcon from '@mui/icons-material/ArchiveOutlined'
+import CallMergeOutlinedIcon from '@mui/icons-material/CallMergeOutlined'
 import ArrowBackIcon from '@mui/icons-material/ArrowBack'
 import CloseIcon from '@mui/icons-material/Close'
+import DeleteSweepOutlinedIcon from '@mui/icons-material/DeleteSweepOutlined'
 import DriveFileRenameOutlineOutlinedIcon from '@mui/icons-material/DriveFileRenameOutlineOutlined'
 import FolderOutlinedIcon from '@mui/icons-material/FolderOutlined'
 import GroupOutlinedIcon from '@mui/icons-material/GroupOutlined'
@@ -58,20 +64,23 @@ import LogoutIcon from '@mui/icons-material/Logout'
 import MoreVertIcon from '@mui/icons-material/MoreVert'
 import NotificationsOffOutlinedIcon from '@mui/icons-material/NotificationsOffOutlined'
 import PersonAddAltOutlinedIcon from '@mui/icons-material/PersonAddAltOutlined'
+import SendOutlinedIcon from '@mui/icons-material/SendOutlined'
 import VolumeOffOutlinedIcon from '@mui/icons-material/VolumeOffOutlined'
-import { api, esSinServidor, PALETA, confirmar, pedirTexto } from '@qillqa/tiqsi'
+import { Desplazable, api, ErrorApi, esSinServidor, PALETA, confirmar, pedirTexto } from '@qillqa/tiqsi'
 import { encolarMensaje, rutaVinculo, abrirTarjeta, cerrarAvisosDe } from './apoyo'
 import EnEspera from './EnEspera'
 import AvatarCanal from './AvatarCanal'
 import AvatarPersona from './Avatar'
 import Burbuja from './Burbuja'
+import DialogoFusionar from './DialogoFusionar'
 import DialogoLecturas from './DialogoLecturas'
 import { categoriaDe, estadoEntrega, fusionarLecturas, ORDEN_CATEGORIAS, OTROS_TEMAS, type Lectura } from './entrega'
 import { sonarEnvio } from './sonidos'
 import CajaMensaje, { type Envio, type Subida } from './CajaMensaje'
 import HerramientasChat, { type Herramienta } from './HerramientasChat'
 import {
-  agruparPorDia, colorDePersona, fusionar, fusionarReacciones, marcarConsecutivos, nombreEntidad, otroDelDirecto, plural,
+  agruparPorDia, colorDePersona, esAccionOperacion, esAccionOrden, fusionar, fusionarReacciones, marcarConsecutivos, nombreEntidad, otroDelDirecto,
+  pistaDeCaja, plural,
   type Accion, type Canal, type Encuesta, type Mensaje, type Miembro, type PersonaEquipo, type Reaccion,
 } from './mensajes'
 import { emitirChat, enviarEscribiendo, ponerViendo, useSucesosChat } from './socket'
@@ -93,16 +102,31 @@ interface Props {
   alCambiar: () => void
   /** Se salió del canal o se archivó. */
   alSalir?: () => void
+  /** El hilo está abierto al lado: esta caja cede la acción rellena (`CajaMensaje.secundaria`). */
+  secundaria?: boolean
 }
 
 const LIMITE = 50
+
+/**
+ * Una función de identidad fija que siempre llama a la versión más reciente de `f` (la de la última
+ * pintada): lo que se pasa a cada `Burbuja` (memoizada) sin que cambie en cada pintada ni quede viejo.
+ * Solo para manejadores de eventos, nunca para llamar durante la pintada.
+ */
+function useEstable<A extends unknown[], R>(f: (...a: A) => R): (...a: A) => R {
+  const ultima = useRef(f)
+  useLayoutEffect(() => {
+    ultima.current = f
+  })
+  return useCallback((...a: A) => ultima.current(...a), [])
+}
 const SILENCIOS: { horas: number; texto: string }[] = [
   { horas: 8, texto: '8 horas' },
   { horas: 24, texto: '1 día' },
   { horas: 168, texto: '1 semana' },
 ]
 
-export default function Conversacion({ canal, padre, equipo, miId, esAdmin, destacado, alAbrirHilo, alVolver, alCambiar, alSalir }: Props) {
+export default function Conversacion({ canal, padre, equipo, miId, esAdmin, destacado, alAbrirHilo, alVolver, alCambiar, alSalir, secundaria = false }: Props) {
   const navegar = useNavigate()
   const [mensajes, setMensajes] = useState<Mensaje[] | null>(null)
   const [hayMas, setHayMas] = useState(false)
@@ -114,6 +138,7 @@ export default function Conversacion({ canal, padre, equipo, miId, esAdmin, dest
   const [escriben, setEscriben] = useState<string[]>([])
   const [ancla, setAncla] = useState<HTMLElement | null>(null)
   const [verIntegrantes, setVerIntegrantes] = useState(false)
+  const [verFusion, setVerFusion] = useState(false)
   const [anadir, setAnadir] = useState(false)
   const [resaltado, setResaltado] = useState<number | null>(null)
   const [subida, setSubida] = useState<Subida | null>(null)
@@ -132,7 +157,7 @@ export default function Conversacion({ canal, padre, equipo, miId, esAdmin, dest
 
   const base = `/api/chat/canales/${canal.id}/mensajes`
   const enHilo = padre ? `&padre_id=${padre.id}` : ''
-  const cuentas = equipo.map((p) => p.cuenta).concat(localStorage.getItem('qillqa_usuario') ?? [])
+  const cuentas = useMemo(() => equipo.map((p) => p.cuenta).concat(localStorage.getItem('qillqa_usuario') ?? []), [equipo])
   const papel = detalle?.papel ?? canal.papel
   const administra = esAdmin || papel === 'admin'
   const fallar = (texto: string) => setAviso({ texto, tipo: 'error' })
@@ -225,7 +250,8 @@ export default function Conversacion({ canal, padre, equipo, miId, esAdmin, dest
       // Trae el mensaje entero (texto editado, o los adjuntos y acciones tras una subida): se funde todo.
       setMensajes((l) => l?.map((x) => (x.id === s.mensaje.id ? { ...x, ...s.mensaje } : x)) ?? l)
     } else if (s.tipo === 'mensaje_eliminado') {
-      setMensajes((l) => l?.map((x) => (x.id === s.mensaje_id ? { ...x, eliminado: true, texto: '' } : x)) ?? l)
+      // Un aviso del sistema retirado (pasó a otro tema del tablero, 2026-11-09) desaparece; el de una persona queda como «eliminado».
+      setMensajes((l) => l?.flatMap((x) => (x.id !== s.mensaje_id ? [x] : x.autor_id === null ? [] : [{ ...x, eliminado: true, texto: '' }])) ?? l)
     } else if (s.tipo === 'reaccion') {
       setMensajes((l) => l?.map((x) => (x.id === s.mensaje_id ? { ...x, reacciones: fusionarReacciones(x.reacciones, s.reacciones, s.usuario_id === miId, s.emoji) } : x)) ?? l)
     } else if (s.tipo === 'encuesta') {
@@ -309,9 +335,10 @@ export default function Conversacion({ canal, padre, equipo, miId, esAdmin, dest
   const citaEnLinea = canal.clase === 'directo' && !padre
   useEffect(() => { setRespondiendo(null) }, [canal.id])
   const porId = useMemo(() => new Map((mensajes ?? []).map((x) => [x.id, x])), [mensajes])
-  const enviar = async (e: Envio) => {
-    const cuerpo = JSON.stringify({ ...e, padre_id: padre?.id ?? null, responde_a_id: respondiendo?.id ?? null })
-    setRespondiendo(null)
+  // `citar: false` (el botón de una orden del bot): no gasta la cita que la persona tenía a medias.
+  const enviar = async (e: Envio, citar = true) => {
+    const cuerpo = JSON.stringify({ ...e, padre_id: padre?.id ?? null, responde_a_id: citar ? respondiendo?.id ?? null : null })
+    if (citar) setRespondiendo(null)
     let m: Mensaje
     try {
       m = await api<Mensaje>(base, { method: 'POST', body: cuerpo })
@@ -376,7 +403,24 @@ export default function Conversacion({ canal, padre, equipo, miId, esAdmin, dest
   const ejecutarAccion = async (a: Accion, clave: string) => {
     try {
       let r: { texto: string }
-      if (a.accion === 'registrar' && a.mensaje_id) {
+      if (esAccionOrden(a)) {
+        // El atajo del bot (2026-11-10): la orden sale como la escribiría la persona y el bot contesta
+        // en el canal; el botón queda, porque la orden se puede volver a pedir.
+        await enviar({ texto: a.texto.trim(), entidad: '', archivos: [] }, false)
+        return
+      } else if (esAccionOperacion(a)) {
+        // Confirmar o cancelar: el resultado llega como mensaje y el servidor quita los botones en todas
+        // las pantallas (`mensaje_editado`); aquí se van ya, por si no hay socket.
+        try {
+          await api<unknown>(`/api/chat/operaciones/${a.operacion}`, { method: 'POST', body: JSON.stringify({ decision: a.decision }) })
+        } catch (e) {
+          // Ya no está pendiente (no existe, otro la resolvió o venció): los botones no sirven más.
+          if (e instanceof ErrorApi && [404, 409, 410].includes(e.estado)) setHechas((h) => new Set(h).add(clave))
+          throw e
+        }
+        setHechas((h) => new Set(h).add(clave))
+        return
+      } else if (a.accion === 'registrar' && a.mensaje_id) {
         r = await api<{ texto: string }>(`/api/chat/mensajes/${a.mensaje_id}/registrar`, { method: 'POST' })
       } else if (a.accion === 'pegar_tareas' && a.mensaje_id) {
         // El plan de tareas se revisa y registra en el mismo chat («Pegar tareas» con el texto del mensaje).
@@ -387,6 +431,12 @@ export default function Conversacion({ canal, padre, equipo, miId, esAdmin, dest
         return
       } else if ((a.accion === 'archivo_a_recibidos' || a.accion === 'archivo_a_mediateca') && a.archivo_id) {
         r = await api<{ texto: string }>(`/api/chat/archivos/${a.archivo_id}/registrar`, { method: 'POST' })
+      } else if (a.accion === 'herramienta' && a.mensaje_id && a.herramienta) {
+        // Herramientas (2026-11-09): corre en el servidor y el resultado llega al tema como mensaje del sistema.
+        r = await api<{ texto: string }>(`/api/chat/mensajes/${a.mensaje_id}/herramienta`, {
+          method: 'POST',
+          body: JSON.stringify({ herramienta: a.herramienta }),
+        })
       } else {
         return
       }
@@ -396,6 +446,20 @@ export default function Conversacion({ canal, padre, equipo, miId, esAdmin, dest
       fallar(e instanceof Error ? e.message : 'No se pudo hacer.')
     }
   }
+
+  // Lo que recibe cada burbuja, con la misma identidad en todas las pintadas (`Burbuja` va memoizada).
+  const responderEstable = useEstable((m: Mensaje) => {
+    if (citaEnLinea) setRespondiendo(m)
+    else alAbrirHilo?.(m)
+  })
+  const editarEstable = useEstable((m: Mensaje) => setEditando({ id: m.id, texto: m.texto }))
+  const eliminarEstable = useEstable((m: Mensaje) => void eliminar(m))
+  const reaccionarEstable = useEstable((m: Mensaje, emoji: string) => void reaccionar(m, emoji))
+  const votarEstable = useEstable((m: Mensaje, opcion: number) => votar(m, opcion))
+  const cerrarEncuestaEstable = useEstable((m: Mensaje) => cerrarEncuesta(m))
+  const infoEstable = useEstable((m: Mensaje) => setInfo(m))
+  const accionEstable = useEstable(ejecutarAccion)
+  const fallarEstable = useEstable(fallar)
 
   const guardarEdicion = async () => {
     if (!editando) return
@@ -456,6 +520,19 @@ export default function Conversacion({ canal, padre, equipo, miId, esAdmin, dest
     }
   }
 
+  const alternarTelegram = async () => {
+    setAncla(null)
+    const apagar = canal.en_telegram !== false
+    if (apagar && !(await confirmar(`¿Quitar «${canal.nombre}» del grupo de Telegram? Su tema allá se borra (todo queda aquí) y el bot deja de leerlo y de escribir en él.`, { aceptar: 'Quitar' }))) return
+    try {
+      await api(`/api/chat/canales/${canal.id}`, { method: 'PATCH', body: JSON.stringify({ en_telegram: !apagar }) })
+      setAviso({ texto: apagar ? 'Ya no sale a Telegram.' : 'Sale a Telegram desde el próximo mensaje.', tipo: 'info' })
+      alCambiar()
+    } catch (e) {
+      fallar(e instanceof Error ? e.message : 'No se pudo cambiar.')
+    }
+  }
+
   const archivar = async () => {
     setAncla(null)
     if (!(await confirmar(`¿Archivar «${canal.nombre}»? Deja de aparecer en la lista; sus mensajes se conservan.`, { aceptar: 'Archivar' }))) return
@@ -464,6 +541,25 @@ export default function Conversacion({ canal, padre, equipo, miId, esAdmin, dest
       alSalir?.()
     } catch (e) {
       fallar(e instanceof Error ? e.message : 'No se pudo archivar.')
+    }
+  }
+
+  // Vaciar el tema (2026-11-23, solo el administrador): primero cuántos mensajes, luego confirmar; se restaura en 30 días
+  // desde Administración → Datos y almacenamiento. Telegram no se toca (salvo «Borrar también en Telegram»).
+  const vaciar = async () => {
+    setAncla(null)
+    try {
+      const p = await api<{ mensajes: number; archivos: number; plazo_dias: number; borra_en_telegram: boolean }>(`/api/chat/canales/${canal.id}/vaciar`)
+      if (!p.mensajes) { setAviso({ texto: 'El tema ya está vacío.', tipo: 'info' }); return }
+      const texto = `¿Vaciar «${canal.nombre}»? Se ocultan ${p.mensajes} mensaje${p.mensajes === 1 ? '' : 's'}`
+        + `${p.archivos ? ` (con ${p.archivos} archivo${p.archivos === 1 ? '' : 's'})` : ''}. Se pueden restaurar durante ${p.plazo_dias} días `
+        + `desde Administración → Datos y almacenamiento. ${p.borra_en_telegram ? 'También se borran en Telegram.' : 'En Telegram no se borra nada.'}`
+      if (!(await confirmar(texto, { aceptar: 'Vaciar el tema' }))) return
+      const r = await api<{ mensajes: number }>(`/api/chat/canales/${canal.id}/vaciar`, { method: 'POST' })
+      await cargar()
+      setAviso({ texto: `Tema vaciado: ${r.mensajes} mensajes. Se restaura desde Administración → Datos y almacenamiento.`, tipo: 'info' })
+    } catch (e) {
+      fallar(e instanceof Error ? e.message : 'No se pudo vaciar el tema.')
     }
   }
 
@@ -508,7 +604,7 @@ export default function Conversacion({ canal, padre, equipo, miId, esAdmin, dest
       {/* En un directo, la foto y el nombre abren la tarjeta de contacto (2026-10-12). */}
       {!padre && <Box onClick={contacto ? () => abrirTarjeta(contacto) : undefined} sx={{ display: 'flex', cursor: contacto ? 'pointer' : undefined }}><AvatarCanal canal={canal} miId={miId} /></Box>}
       <Box onClick={contacto ? () => abrirTarjeta(contacto) : undefined} sx={{ minWidth: 0, flex: 1, cursor: contacto ? 'pointer' : undefined }}>
-        <Typography component="h2" noWrap sx={{ fontSize: 15.5, fontWeight: 650, lineHeight: 1.3, display: 'flex', alignItems: 'center', gap: 0.5 }}>
+        <Typography component="h2" noWrap sx={{ fontSize: 16, fontWeight: 600, lineHeight: 1.3, display: 'flex', alignItems: 'center', gap: 0.5 }}>
           {padre ? 'Hilo' : canal.nombre}
           {silenciado && <VolumeOffOutlinedIcon sx={{ fontSize: 15, color: PALETA.textoTenue }} aria-label="Silenciado" />}
         </Typography>
@@ -541,6 +637,21 @@ export default function Conversacion({ canal, padre, equipo, miId, esAdmin, dest
             {canal.clase === 'tema' && administra && (
               <MenuItem onClick={() => void cambiarSeccion()}>
                 <ListItemIcon><FolderOutlinedIcon fontSize="small" /></ListItemIcon>Cambiar la sección
+              </MenuItem>
+            )}
+            {canal.clase === 'tema' && canal.visibilidad === 'equipo' && esAdmin && canal.clave !== 'general' && (
+              <MenuItem onClick={() => { setAncla(null); setVerFusion(true) }}>
+                <ListItemIcon><CallMergeOutlinedIcon fontSize="small" /></ListItemIcon>Fusionar con otro tema…
+              </MenuItem>
+            )}
+            {canal.clase === 'tema' && canal.visibilidad === 'equipo' && administra && !(canal.entidad || '').startsWith('telegram:') && (
+              <MenuItem onClick={() => void alternarTelegram()}>
+                <ListItemIcon><SendOutlinedIcon fontSize="small" /></ListItemIcon>{canal.en_telegram === false ? 'Sacar a Telegram' : 'Quitar de Telegram'}
+              </MenuItem>
+            )}
+            {canal.clase === 'tema' && esAdmin && (
+              <MenuItem onClick={() => void vaciar()}>
+                <ListItemIcon><DeleteSweepOutlinedIcon fontSize="small" /></ListItemIcon>Vaciar el tema…
               </MenuItem>
             )}
             {canal.clase !== 'directo' && administra && (
@@ -584,7 +695,7 @@ export default function Conversacion({ canal, padre, equipo, miId, esAdmin, dest
           <Typography variant="body2" sx={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', display: '-webkit-box', WebkitLineClamp: 4, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{padre.eliminado ? 'Mensaje eliminado' : padre.texto || (padre.archivos[0]?.nombre ?? '')}</Typography>
         </Box>
       )}
-      <Box ref={lista} onScroll={alDesplazar} sx={{ flex: 1, minHeight: 0, overflowY: 'auto', overscrollBehavior: 'contain', py: 0.5, WebkitOverflowScrolling: 'touch' }}>
+      <Desplazable ref={lista} onScroll={alDesplazar} sx={{ flex: 1 }} sxContenido={{ py: 0.5 }}>
         {mensajes === null && !error && <Box sx={{ display: 'flex', justifyContent: 'center', py: 4 }}><CircularProgress size={22} /></Box>}
         {error && <Typography variant="body2" color="error" sx={{ px: 2, py: 1 }}>{error}</Typography>}
         {hayMas && (
@@ -603,7 +714,7 @@ export default function Conversacion({ canal, padre, equipo, miId, esAdmin, dest
             <Box key={b.dia}>
               {/* El día queda arriba mientras se recorren sus mensajes (2026-10-13), como en Telegram. */}
               <Box sx={{ display: 'flex', justifyContent: 'center', py: 0.75, position: 'sticky', top: 0, zIndex: 1, pointerEvents: 'none' }}>
-                <Typography variant="caption" sx={{ px: 1.25, py: 0.3, borderRadius: 999, bgcolor: PALETA.barra, backdropFilter: 'blur(4px)', color: PALETA.textoTenue, fontWeight: 600, fontSize: 11.5, boxShadow: '0 1px 2px rgba(36,31,28,.08)', textTransform: 'capitalize' }}>{b.etiqueta}</Typography>
+                <Typography variant="caption" sx={{ px: 1.25, py: 0.3, borderRadius: 999, bgcolor: PALETA.barra, backdropFilter: 'blur(4px)', color: PALETA.textoTenue, fontWeight: 600, fontSize: 12, boxShadow: '0 1px 2px rgba(36,31,28,.08)', textTransform: 'capitalize' }}>{b.etiqueta}</Typography>
               </Box>
               {b.mensajes.map((m, i) =>
                 editando?.id === m.id ? (
@@ -635,18 +746,18 @@ export default function Conversacion({ canal, padre, equipo, miId, esAdmin, dest
                     fin={marcas[i].fin}
                     citado={padre ?? (m.responde_a_id ? porId.get(m.responde_a_id) ?? { ...m, id: m.responde_a_id, autor: 'Mensaje anterior', texto: '…', archivos: [], eliminado: false } : null)}
                     hechas={hechas}
-                    alResponder={citaEnLinea ? () => setRespondiendo(m) : alAbrirHilo ? () => alAbrirHilo(m) : undefined}
+                    alResponder={citaEnLinea || alAbrirHilo ? responderEstable : undefined}
                     cita={citaEnLinea}
-                    alEditar={m.encuesta ? undefined : () => setEditando({ id: m.id, texto: m.texto })}
-                    alEliminar={() => void eliminar(m)}
-                    alReaccionar={canal.archivado ? undefined : (emoji) => void reaccionar(m, emoji)}
-                    alAccion={ejecutarAccion}
-                    alFallar={fallar}
-                    alVotar={canal.archivado ? undefined : (opcion) => votar(m, opcion)}
-                    alCerrarEncuesta={() => cerrarEncuesta(m)}
+                    alEditar={m.encuesta ? undefined : editarEstable}
+                    alEliminar={eliminarEstable}
+                    alReaccionar={canal.archivado ? undefined : reaccionarEstable}
+                    alAccion={accionEstable}
+                    alFallar={fallarEstable}
+                    alVotar={canal.archivado ? undefined : votarEstable}
+                    alCerrarEncuesta={cerrarEncuestaEstable}
                     puedeCerrarEncuesta={Boolean(m.encuesta && (m.encuesta.creado_por === miId || administra))}
                     entrega={m.autor_id !== null && m.autor_id === miId ? estadoEntrega(m.id, lecturas, miId) : undefined}
-                    alInfo={() => setInfo(m)}
+                    alInfo={infoEstable}
                     seguidaSistema={i > 0 && b.mensajes[i - 1].autor_id === null}
                   />
                 ),
@@ -654,7 +765,7 @@ export default function Conversacion({ canal, padre, equipo, miId, esAdmin, dest
             </Box>
           )
         })}
-      </Box>
+      </Desplazable>
       <EnEspera ruta={base} />
       {escriben.length > 0 && (
         <Typography variant="caption" sx={{ px: 2, py: 0.25, color: PALETA.textoTenue, fontStyle: 'italic', flexShrink: 0 }}>
@@ -669,7 +780,7 @@ export default function Conversacion({ canal, padre, equipo, miId, esAdmin, dest
           <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, px: 1.5, py: 0.75, borderTop: '1px solid', borderColor: 'divider', bgcolor: PALETA.velo }}>
             <Box sx={{ flex: 1, minWidth: 0, borderLeft: '3px solid', borderColor: 'primary.main', pl: 1 }}>
               <Typography sx={{ fontSize: 12, fontWeight: 700, color: 'primary.main' }} noWrap>{respondiendo.autor_id === miId ? 'Tú' : respondiendo.autor}</Typography>
-              <Typography sx={{ fontSize: 12.5, color: 'text.secondary' }} noWrap>{respondiendo.texto || respondiendo.archivos[0]?.nombre || 'Mensaje'}</Typography>
+              <Typography sx={{ fontSize: 13, color: 'text.secondary' }} noWrap>{respondiendo.texto || respondiendo.archivos[0]?.nombre || 'Mensaje'}</Typography>
             </Box>
             <IconButton size="small" onClick={() => setRespondiendo(null)} aria-label="Cancelar la respuesta"><CloseIcon fontSize="small" /></IconButton>
           </Box>
@@ -682,8 +793,9 @@ export default function Conversacion({ canal, padre, equipo, miId, esAdmin, dest
           subida={subida}
           alEscribir={() => enviarEscribiendo(canal.id)}
           alEnfocar={irAlFinal}
-          placeholder={padre ? 'Responder en el hilo' : respondiendo ? 'Escriba la respuesta' : canal.clase === 'directo' ? `Mensaje para ${canal.nombre}` : `Mensaje en ${canal.nombre}`}
+          placeholder={pistaDeCaja(canal, Boolean(padre), Boolean(respondiendo))}
           autoFoco={Boolean(padre) || Boolean(respondiendo)}
+          secundaria={secundaria}
         />
         </>
       )}
@@ -704,7 +816,7 @@ export default function Conversacion({ canal, padre, equipo, miId, esAdmin, dest
       )}
 
       <Snackbar open={Boolean(aviso)} autoHideDuration={aviso?.tipo === 'error' ? 7000 : 4500} onClose={() => setAviso(null)} anchorOrigin={{ vertical: 'top', horizontal: 'center' }} sx={{ top: { xs: 64, sm: 72 } }}>
-        <Alert severity={aviso?.tipo ?? 'info'} variant="filled" onClose={() => setAviso(null)} sx={{ fontSize: 13.5, alignItems: 'center' }}>{aviso?.texto}</Alert>
+        <Alert severity={aviso?.tipo ?? 'info'} variant="filled" onClose={() => setAviso(null)} sx={{ fontSize: 14, alignItems: 'center' }}>{aviso?.texto}</Alert>
       </Snackbar>
 
       <Dialog open={verIntegrantes} onClose={() => setVerIntegrantes(false)} fullWidth maxWidth="xs">
@@ -723,10 +835,11 @@ export default function Conversacion({ canal, padre, equipo, miId, esAdmin, dest
         </DialogContent>
         <DialogActions>
           {puedeAnadir && <Button onClick={() => { setVerIntegrantes(false); setAnadir(true) }}>Añadir personas</Button>}
-          <Button onClick={() => setVerIntegrantes(false)}>Cerrar</Button>
         </DialogActions>
       </Dialog>
 
+      <DialogoFusionar canal={canal} abierto={verFusion} alCerrar={() => setVerFusion(false)} fallar={fallar}
+        alFusionar={(destino) => { setVerFusion(false); setAviso({ texto: `Fusionado en «${destino.nombre}».`, tipo: 'info' }); alSalir?.() }} />
       <DialogoLecturas m={info} lecturas={lecturas} miId={miId} equipo={equipo} alCerrar={() => setInfo(null)} />
 
       <DialogoAnadir abierto={anadir} equipo={equipo.filter((p) => !miembros.some((m) => m.usuario_id === p.id))} alCerrar={() => setAnadir(false)} alAnadir={(ids) => void anadirPersonas(ids)} />

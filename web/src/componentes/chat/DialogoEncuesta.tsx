@@ -36,7 +36,7 @@ interface Props {
 }
 
 const MAX = 10
-const CAMPO = { '& input': { fontSize: { xs: 16, md: 14.5 } } } as const
+const CAMPO = { '& input': { fontSize: { xs: 16, md: 14 } } } as const
 
 export default function DialogoEncuesta({ abierto, alCerrar, alCrear }: Props) {
   const tema = useTheme()
@@ -104,7 +104,7 @@ export default function DialogoEncuesta({ abierto, alCerrar, alCrear }: Props) {
           maxRows={3}
           inputProps={{ maxLength: 300 }}
           placeholder="¿Qué día nos reunimos?"
-          sx={{ '& textarea': { fontSize: { xs: 16, md: 14.5 } } }}
+          sx={{ '& textarea': { fontSize: { xs: 16, md: 14 } } }}
         />
         <Box>
           <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', mb: 0.75 }}>Opciones (de 2 a 10)</Typography>

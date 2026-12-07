@@ -26,10 +26,26 @@ class ConfigRimay(BaseSettings):
     nombre_bancada: str = "Bancada"
     nombre_grupo_parlamentario: str = "Grupo parlamentario"
     nombre_programa_radio: str = "Programa de radio"
+    # El departamento de la entidad (2026-11-09): da nombre al tema «Recibidos · Región …» (DEPARTAMENTO_DESPACHO del .env).
+    departamento_despacho: str = ""
+    # LOS GRUPOS DEL CHAT, EN PAUSA (2026-11-23, Edison: «el chat de Qillqa no lo usamos en nada, solo los chats personales;
+    # los grupales no: ponlos en pausa y deja activos solo los personales»). En pausa, la lista de chats, el contador y la
+    # búsqueda muestran solo los directos (y «Mis notas»); un grupo o un tema no suena ni manda aviso push y nadie escribe
+    # en él. Los avisos del sistema siguen entrando a sus temas y saliendo a Telegram. CHAT_GRUPOS_EN_PAUSA=false los vuelve.
+    chat_grupos_en_pausa: bool = True
     # El puente con el grupo de Telegram (vacío = apagado).
     telegram_token: str = ""
     telegram_chat: str = ""
     telegram_usuario: str = ""
+    # Los remitentes autorizados (2026-11-07): «id_de_telegram:usuario_de_qillqa,…». Con la lista, solo ellos registran
+    # documentos y consultan, y cada documento queda a nombre de SU cuenta; sin ella, el grupo entero (como antes).
+    telegram_cuentas: str = ""
+    # A quién cita el aviso de cada tema en Telegram (2026-11-12): «clave_del_tema:usuario_de_qillqa|Nombre visible, …»
+    # (el usuario, uno de TELEGRAM_CUENTAS). Vacía: los avisos no citan a nadie.
+    telegram_citar: str = ""
+    # La dirección pública de la web del anfitrión (QILLQA_URL_PUBLICA en Qillqa): el botón «Abrir en Qillqa» de los avisos
+    # que salen a Telegram lleva a `<esta>/ir?a=<entidad>` (2026-11-09). Vacía: los avisos salen sin botón.
+    qillqa_url_publica: str = ""
 
 
 config = ConfigRimay()

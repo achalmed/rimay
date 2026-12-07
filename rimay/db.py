@@ -53,6 +53,17 @@ MIGRACIONES = (
     # Recibidos pasa a llamarse «Mesa de Partes» (2026-10-13): el tema de fábrica, si conserva su nombre.
     "UPDATE canales SET nombre = 'Mesa de Partes', descripcion = 'Lo que llega a Mesa de Partes: cada documento "
     "nuevo, su responsable y su plazo (lo publica el sistema).' WHERE clase = 'tema' AND clave = 'recibidos' AND nombre = 'Recibidos'",
+    # La copia de cada mensaje en el grupo de Telegram (2026-11-09).
+    "ALTER TABLE mensajes ADD COLUMN IF NOT EXISTS telegram jsonb NOT NULL DEFAULT '{}'::jsonb",
+    # Qué temas salen al grupo de Telegram (2026-11-09): todos los del equipo, salvo los que se apaguen.
+    "ALTER TABLE canales ADD COLUMN IF NOT EXISTS en_telegram boolean NOT NULL DEFAULT true",
+    # Las operaciones pedidas al asistente (2026-11-10): la tabla la crea `create_all`; aquí, lo que el modelo no
+    # declara (las pendientes de una persona se buscan en cada confirmación y en /cancelar).
+    "CREATE INDEX IF NOT EXISTS operaciones_chat_pendientes_idx ON operaciones_chat (usuario_id, creada_en) "
+    "WHERE estado = 'pendiente'",
+    # ¿Este mensaje del grupo ya entró? (2026-11-10): lo pregunta el puente al arrancar, por el id que le dio Telegram.
+    "CREATE INDEX IF NOT EXISTS mensajes_de_telegram_idx ON mensajes ((telegram->>'id')) "
+    "WHERE telegram->>'origen' = 'telegram'",
 )
 
 

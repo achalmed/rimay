@@ -58,7 +58,7 @@ export default function VistaEncuesta({ e, hora, puedeCerrar, alVotar, alCerrar 
         <PollOutlinedIcon sx={{ fontSize: 15 }} />
         {e.cerrada ? 'Encuesta cerrada' : e.multiple ? 'Encuesta · elija una o más' : 'Encuesta · elija una'}
       </Typography>
-      <Typography component="div" sx={{ fontSize: { xs: 15.5, md: 14.5 }, fontWeight: 650, lineHeight: 1.35, overflowWrap: 'anywhere', mb: 0.75 }}>{e.pregunta}</Typography>
+      <Typography component="div" sx={{ fontSize: { xs: 16, md: 14 }, fontWeight: 600, lineHeight: 1.35, overflowWrap: 'anywhere', mb: 0.75 }}>{e.pregunta}</Typography>
       <Box role="group" aria-label={`Opciones de «${e.pregunta}»`} sx={{ display: 'flex', flexDirection: 'column', gap: 0.5 }}>
         {e.opciones.map((o, i) => {
           const Icono = o.mia ? (e.multiple ? CheckBoxIcon : CheckCircleIcon) : e.multiple ? CheckBoxOutlineBlankIcon : RadioButtonUncheckedIcon
@@ -78,14 +78,14 @@ export default function VistaEncuesta({ e, hora, puedeCerrar, alVotar, alCerrar 
                 ) : (
                   <Icono sx={{ fontSize: 20, flexShrink: 0, color: o.mia ? 'primary.main' : e.cerrada ? PALETA.apagado : PALETA.textoTenue }} />
                 )}
-                <Typography component="span" sx={{ flex: 1, minWidth: 0, fontSize: { xs: 15, md: 14 }, lineHeight: 1.3, overflowWrap: 'anywhere' }}>{o.texto}</Typography>
-                <Typography component="span" sx={{ fontSize: 12.5, fontWeight: 700, color: o.mia ? 'primary.main' : PALETA.textoTenue, flexShrink: 0, minWidth: 34, textAlign: 'right' }}>{o.porcentaje} %</Typography>
+                <Typography component="span" sx={{ flex: 1, minWidth: 0, fontSize: { xs: 16, md: 14 }, lineHeight: 1.3, overflowWrap: 'anywhere' }}>{o.texto}</Typography>
+                <Typography component="span" sx={{ fontSize: 13, fontWeight: 700, color: o.mia ? 'primary.main' : PALETA.textoTenue, flexShrink: 0, minWidth: 34, textAlign: 'right' }}>{o.porcentaje} %</Typography>
               </Box>
               <Box sx={{ ml: '26px', mt: 0.5, height: 6, borderRadius: 3, bgcolor: PALETA.veloMedio, overflow: 'hidden' }}>
                 <Box sx={{ width: `${Math.min(100, o.porcentaje)}%`, height: '100%', borderRadius: 3, bgcolor: o.mia ? 'primary.main' : PALETA.doradoLinea, transition: 'width .25s' }} />
               </Box>
               {o.votos > 0 && (
-                <Typography component="div" sx={{ ml: '26px', mt: 0.25, fontSize: 11.5, color: PALETA.textoTenue, lineHeight: 1.3, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
+                <Typography component="div" sx={{ ml: '26px', mt: 0.25, fontSize: 12, color: PALETA.textoTenue, lineHeight: 1.3, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
                   {e.anonima ? `${o.votos} ${o.votos === 1 ? 'voto' : 'votos'}` : nombres}
                 </Typography>
               )}
@@ -94,7 +94,7 @@ export default function VistaEncuesta({ e, hora, puedeCerrar, alVotar, alCerrar 
         })}
       </Box>
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mt: 0.5 }}>
-        <Typography component="span" sx={{ flex: 1, minWidth: 0, fontSize: 11.5, color: PALETA.textoTenue }}>{pieEncuesta(e)}</Typography>
+        <Typography component="span" sx={{ flex: 1, minWidth: 0, fontSize: 12, color: PALETA.textoTenue }}>{pieEncuesta(e)}</Typography>
         {puedeCerrar && !e.cerrada && alCerrar && (
           <Button size="small" disabled={ocupada !== null} onClick={() => void cerrar()} sx={{ py: 0, minHeight: 24, fontSize: 12, textTransform: 'none' }}>
             {ocupada === 'cerrar' ? 'Cerrando…' : 'Cerrar'}

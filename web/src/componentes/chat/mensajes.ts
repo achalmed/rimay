@@ -6,7 +6,7 @@
  * fusión de lo que llega por el socket. Sin React ni API: `node --test pruebas/chat.test.ts`
  * lo carga sin bundler, así que no importa nada de `src/`.
  *
- * Todo se calcula con la hora LOCAL del navegador (la del despacho): un día es AAAA-MM-DD
+ * Todo se calcula con la hora LOCAL del navegador (la de la entidad): un día es AAAA-MM-DD
  * local, nunca `toISOString()`.
  */
 
@@ -36,6 +36,8 @@ export interface Canal {
   creado_por?: number | null
   /** Sección de la lista para un tema (2026-10-13): «Documentos», «Agenda», «Legislativo»… ('' = Otros temas). */
   categoria?: string
+  /** Sale al grupo de Telegram (2026-11-09); un directo, un grupo o «Mis notas», nunca. */
+  en_telegram?: boolean
   miembro: boolean
   papel: string
   no_leidos: number
@@ -74,16 +76,98 @@ export interface Archivo {
 /**
  * Un botón bajo un mensaje: abre una entidad (`entidad`), navega a una ruta (`ruta`), registra
  * el bloque pegado (`accion: 'registrar'` + `mensaje_id`) o mete el archivo subido en su
- * módulo (`archivo_a_recibidos` / `archivo_a_mediateca` + `archivo_id`).
+ * módulo (`archivo_a_recibidos` / `archivo_a_mediateca` + `archivo_id`). En un tema de
+ * Herramientas (2026-11-09), `herramienta` corre la opción `herramienta` («comprimir», «ocr»…)
+ * sobre el mensaje `mensaje_id` (`POST /mensajes/{id}/herramienta`).
+ *
+ * Los botones del bot (2026-11-10) llevan su rótulo en `etiqueta`, no en `texto`:
+ * `orden` envía `texto` («/recibido 128») como un mensaje normal al mismo canal, y `operacion`
+ * confirma (`decision: 's'`) o cancela (`'n'`) la operación pendiente `operacion`
+ * (`POST /operaciones/{id}`). El rótulo de cualquier acción se pide a `rotuloAccion`.
  */
 export interface Accion {
-  texto: string
+  /** El rótulo del botón; en `orden`, la orden que se envía (su rótulo va en `etiqueta`). */
+  texto?: string
   entidad?: string
   ruta?: string
   /** `pegar_tareas` (fase 9.6): abre «Pegar tareas» en el chat con el texto de `mensaje_id`. */
-  accion?: 'registrar' | 'archivo_a_recibidos' | 'archivo_a_mediateca' | 'pegar_tareas'
+  accion?: 'registrar' | 'archivo_a_recibidos' | 'archivo_a_mediateca' | 'pegar_tareas' | 'herramienta' | 'orden' | 'operacion'
   mensaje_id?: number
   archivo_id?: number
+  /** La opción de Herramientas que corre (`accion: 'herramienta'`). */
+  herramienta?: string
+  /** Todos los mensajes del pedido (un álbum de Telegram llega en varios). */
+  mensajes?: number[]
+  /** El rótulo del botón de `orden` y de `operacion` (hasta 24 caracteres). */
+  etiqueta?: string
+  /** La operación pendiente que se confirma o se cancela (`accion: 'operacion'`). */
+  operacion?: number
+  /** `s` confirma, `n` cancela (`accion: 'operacion'`). */
+  decision?: 's' | 'n'
+}
+
+/** El atajo a una orden: al pulsarlo, `texto` se envía al canal como lo escribiría la persona. */
+export type AccionOrden = Accion & { accion: 'orden'; texto: string }
+/** «Confirmar» o «Cancelar» de una operación pendiente del bot. */
+export type AccionOperacion = Accion & { accion: 'operacion'; operacion: number; decision: 's' | 'n' }
+
+/** ¿Es un atajo a una orden bien formado? (las acciones llegan de un JSON: se comprueba al usarlas). */
+export const esAccionOrden = (a: Accion): a is AccionOrden =>
+  a.accion === 'orden' && typeof a.texto === 'string' && a.texto.trim().length > 0
+
+/** ¿Es la confirmación o la cancelación de una operación, con su número y su decisión? */
+export const esAccionOperacion = (a: Accion): a is AccionOperacion =>
+  a.accion === 'operacion' && Number.isInteger(a.operacion) && (a.operacion as number) > 0 && (a.decision === 's' || a.decision === 'n')
+
+/** ¿La acción es un botón del bot (`orden` u `operacion`)? Esas se pintan en fila o en lista, nunca como pastillas. */
+export const esAccionDelBot = (a: Accion): boolean => a.accion === 'orden' || a.accion === 'operacion'
+
+/**
+ * Lo que dice el botón: `etiqueta` en los del bot (si falta, «Confirmar» o «Cancelar» según la
+ * decisión, o la orden misma) y `texto` en los demás.
+ */
+export function rotuloAccion(a: Accion): string {
+  const etiqueta = (a.etiqueta ?? '').trim()
+  if (a.accion === 'operacion') return etiqueta || (a.decision === 'n' ? 'Cancelar' : 'Confirmar')
+  if (a.accion === 'orden') return etiqueta || (a.texto ?? '').trim()
+  return a.texto ?? ''
+}
+
+/** Cuánto resalta un botón: confirmar es el principal, cancelar el discreto y lo demás va normal. */
+export function pesoAccion(a: Accion): 'principal' | 'discreta' | 'normal' {
+  if (a.accion !== 'operacion') return 'normal'
+  return a.decision === 's' ? 'principal' : a.decision === 'n' ? 'discreta' : 'normal'
+}
+
+/**
+ * La clave con que la conversación recuerda que una acción ya se hizo: `mensaje:índice`, y en una
+ * operación `mensaje:op<id>`, la misma para «Confirmar» y «Cancelar» (al resolver una se van las dos).
+ */
+export const claveAccion = (mensajeId: number, a: Accion, indice: number): string =>
+  esAccionOperacion(a) ? `${mensajeId}:op${a.operacion}` : `${mensajeId}:${indice}`
+
+/** Lo que cabe en una fila dentro de la burbuja de un celular de 375 px: los caracteres de los rótulos
+ *  más cuatro por botón (su relleno). «Confirmar» y «Cancelar» suman 25. */
+const ANCHO_FILA = 36
+
+/**
+ * Cómo se pintan los botones de un mensaje (Edison, 2026-11-08: nada de nubes de pastillas): los
+ * del bot van en una `fila` de botones de texto si son tres o menos y caben en un celular, y en
+ * una `lista` vertical si son más o sus rótulos son largos. Un mensaje sin botones del bot conserva
+ * su aspecto de siempre (`clasica`).
+ */
+export function disposicionAcciones(acciones: Accion[]): 'clasica' | 'fila' | 'lista' {
+  if (!acciones.some(esAccionDelBot)) return 'clasica'
+  const ancho = acciones.reduce((n, a) => n + rotuloAccion(a).length + 4, 0)
+  return acciones.length <= 3 && ancho <= ANCHO_FILA ? 'fila' : 'lista'
+}
+
+/** Lo que dice el campo de escribir vacío. En «Consultas rápidas» recuerda que el bot atiende ahí. */
+export function pistaDeCaja(canal: Pick<Canal, 'clase' | 'clave' | 'nombre'>, enHilo: boolean, respondiendo: boolean): string {
+  if (enHilo) return 'Responder en el hilo'
+  if (respondiendo) return 'Escriba la respuesta'
+  if (canal.clave === 'consultas') return 'Escriba una orden: /ayuda'
+  return canal.clase === 'directo' ? `Mensaje para ${canal.nombre}` : `Mensaje en ${canal.nombre}`
 }
 
 export interface Reaccion {
@@ -246,13 +330,15 @@ export function trozosConMenciones(texto: string, cuentas?: Iterable<string>): {
 }
 
 const NEGRITA = /(^|[^\w*])\*(?=\S)([^*\n]*?\S)\*(?![\w*])/g
+// La _cursiva_ (2026-11-14: el título de la fuente en APA): sin espacio junto a los guiones y sin letra pegada por fuera.
+const CURSIVA = /(^|[^\w_])_(?=\S)([^_\n]*?\S)_(?![\w_])/g
 
 // Una dirección web escrita en el mensaje: con esquema o empezando por «www.». Se corta en el espacio
 // y en las comillas; la puntuación final («.», «,», «)»…) se devuelve al texto en `recortarEnlace`.
 const ENLACE = /\b((?:https?:\/\/|www\.)[^\s<>"'“”«»]+)/gi
 
 /** Un trozo del texto de un mensaje: mención, negrita o enlace (la dirección completa en `enlace`). */
-export interface Trozo { texto: string; mencion: boolean; negrita: boolean; enlace?: string }
+export interface Trozo { texto: string; mencion: boolean; negrita: boolean; cursiva?: boolean; enlace?: string }
 
 /** Separa la dirección de la puntuación que la sigue en la frase: «https://x.pe/a.» → la dirección y el
  *  punto. Un paréntesis de cierre se queda si la dirección abrió uno (Wikipedia). */
@@ -282,8 +368,18 @@ export const hrefDe = (url: string) => (/^https?:\/\//i.test(url) ? url : `https
 export function trozosConFormato(texto: string, cuentas?: Iterable<string>): Trozo[] {
   const lista = cuentas ? [...cuentas] : undefined
   const salida: Trozo[] = []
+  const conMenciones = (t: string, negrita: boolean, cursiva: boolean) => {
+    if (t) for (const x of trozosConMenciones(t, lista)) if (x.texto) salida.push({ ...x, negrita, ...(cursiva ? { cursiva } : {}) })
+  }
   const llano = (t: string, negrita: boolean) => {
-    if (t) for (const x of trozosConMenciones(t, lista)) if (x.texto) salida.push({ ...x, negrita })
+    let desde = 0
+    for (const m of t.matchAll(CURSIVA)) {
+      const inicio = (m.index ?? 0) + m[1].length
+      conMenciones(t.slice(desde, inicio), negrita, false)
+      conMenciones(m[2], negrita, true)
+      desde = inicio + m[2].length + 2
+    }
+    conMenciones(t.slice(desde), negrita, false)
   }
   const conNegrita = (t: string) => {
     let desde = 0
@@ -385,7 +481,32 @@ export function filtrarEquipo<T extends { nombre: string; cuenta: string }>(equi
     .slice(0, maximo)
 }
 
-const sinTildes = (s: string): string => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
+/** Para comparar sin tildes ni mayúsculas («Presupuesto» ≈ «presupuesto»; «ñ» queda «n»). */
+export const sinTildes = (s: string): string => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
+
+/**
+ * La búsqueda de la lista (2026-11-13, como WhatsApp): primero las conversaciones y las personas
+ * cuyo nombre (o cuenta) contiene lo escrito, sin tildes ni mayúsculas; los mensajes del servidor van
+ * debajo. Las conversaciones que empiezan por lo escrito van antes; las personas son las del equipo
+ * con quienes aún no hay directo (las que ya lo tienen salen como conversación), sin uno mismo.
+ */
+export function coincidenConversaciones(
+  canales: Canal[], equipo: PersonaEquipo[], consulta: string, miId: number | null,
+): { canales: Canal[]; personas: PersonaEquipo[] } {
+  // Palabra por palabra y en cualquier orden: «recibidos region» halla «Recibidos · Región Ayacucho».
+  const palabras = sinTildes(consulta).split(/[^\p{L}\p{N}]+/u).filter(Boolean)
+  if (!palabras.length) return { canales: [], personas: [] }
+  const empieza = (texto: string) => sinTildes(texto).split(/[^\p{L}\p{N}]+/u).some((t) => t.startsWith(palabras[0]))
+  const contiene = (texto: string) => { const t = sinTildes(texto); return palabras.every((p) => t.includes(p)) }
+  const hallados = canales.filter((c) => contiene(c.nombre))
+  const primero = hallados.filter((c) => empieza(c.nombre))
+  const luego = hallados.filter((c) => !empieza(c.nombre))
+  const conDirecto = new Set(
+    canales.filter((c) => c.clase === 'directo').map((c) => otroDelDirecto(c.clave, miId)).filter((id): id is number => id !== null),
+  )
+  const personas = equipo.filter((p) => p.id !== miId && !conDirecto.has(p.id) && (contiene(p.nombre) || contiene(p.cuenta)))
+  return { canales: [...primero, ...luego], personas: ordenarPorNombre(personas) }
+}
 
 export interface Tema {
   canal: Canal
@@ -479,7 +600,20 @@ export const plural = (n: number, uno: string, varios: string): string => `${n} 
  * oscuros (≥ 4,5:1 sobre blanco y con texto blanco encima); sin naranja ni rosa.
  */
 // Tonos apagados (2026-10-19, rediseño tipo macOS): se distinguen entre sí sin colores vivos.
-export const COLORES_PERSONA = ['#5E5E63', '#5E7A7B', '#6A7A94', '#6F8A72', '#9A7A3C', '#7D6A60', '#7A6A8C', '#8A6F4E'] as const
+/**
+ * Los colores de las personas: fondo de su avatar (iniciales blancas) y letra de su nombre en la burbuja y en la cita.
+ * Cada uno da ≥ 4,5:1 contra el fondo más oscuro donde se lee su nombre (la cita sobre la burbuja propia, #E0E0E2) y
+ * contra el blanco de las iniciales (WCAG 1.4.3). El 2026-11-14 se bajó la luz en OKLCH (el tono se conserva): el
+ * nombre citado daba 3,50:1.
+ */
+export const COLORES_PERSONA = ['#5E5E63', '#4C6768', '#53637C', '#4D6951', '#7C5D1C', '#705D53', '#6B5C7D', '#775C3C'] as const
+
+/** La escala de letra de Qillqa (diseno.ts): un tamaño calculado (las iniciales de un avatar) va al paso más cercano. */
+export const ESCALA_LETRA = [11, 12, 13, 14, 16, 20, 24] as const
+export function pasoDeEscala(px: number): number {
+  // Empate hacia arriba, como `pasoMasCercano` de Qillqa: se lee mejor.
+  return ESCALA_LETRA.reduce<number>((a, b) => { const d = Math.abs(b - px), da = Math.abs(a - px); return d < da || (d === da && b > a) ? b : a }, ESCALA_LETRA[0])
+}
 
 /** El color de una persona, estable por su id (el mismo en la lista, el avatar y el nombre). */
 export function colorDePersona(id: number | string | null | undefined): string {
@@ -610,13 +744,44 @@ export function ordenarPorNombre<T extends { nombre: string }>(lista: T[]): T[] 
 export const FORMATOS_PEGADO: Record<string, { modulo: string; registrable: boolean | 'con_pdf' }> = {
   'agenda-actividades': { modulo: 'Agenda', registrable: true },
   'pieza-de-prensa': { modulo: 'Prensa', registrable: true },
+  'aporte-externo': { modulo: 'Chat (el tema de su clase)', registrable: true },
+  // La noticia que se comparte (2026-11-14, prompt 30): va al tema de noticias de su ámbito.
+  'noticia': { modulo: 'Noticias (el tema de su ámbito)', registrable: true },
   'seguimiento-documento': { modulo: 'Seguimiento', registrable: true },
   'documento-recibido': { modulo: 'Mesa de Partes', registrable: 'con_pdf' },
   'registro-representacion': { modulo: 'Semana de representación', registrable: false },
   'proyecto-de-ley': { modulo: 'Proyectos de ley', registrable: false },
   'documento-administrativo': { modulo: 'Nuevo documento', registrable: false },
+  // La moción de orden del día (2026-10-26, prompt 21 de 06 legislativo): se abre como moción nueva.
+  'mocion': { modulo: 'Nueva moción', registrable: false },
   'plan-de-tareas': { modulo: 'Tareas', registrable: true },
   'comprobantes-gasto': { modulo: 'Rendición de cuentas', registrable: false },
+  // La movilidad de una rendición (2026-11-10, prompt 28): se pega dentro de la rendición, en Movilidad.
+  'movilidad-rendicion': { modulo: 'Rendición de cuentas', registrable: false },
+  // Yachay (2026-10-28; antes «Inteligencia Legislativa»): la ayuda memoria y el análisis de un proyecto van a un cuaderno, con su verificador.
+  'ayuda-memoria': { modulo: 'Yachay', registrable: false },
+  'analisis-proyecto-de-ley': { modulo: 'Yachay', registrable: false },
+  // Los estudios normativos (2026-10-29): las treinta y una miradas comparten el bloque `estudio-normativo`.
+  'estudio-normativo': { modulo: 'Yachay', registrable: false },
+  // El estudio de un documento que no es norma (2026-11-03): un informe, un reporte, un artículo; como el normativo.
+  'estudio-documental': { modulo: 'Yachay', registrable: false },
+  // El estudio de una obra por partes (2026-11-16, prompts/14 estudio): se pega en el estudio de su obra.
+  'estudio-de-obra': { modulo: 'Yachay', registrable: false },
+  // La idea de ley (2026-11-15, prompt 31): se revisa y se guarda en Ideas de ley.
+  'idea-de-ley': { modulo: 'Yachay › Ideas de ley', registrable: false },
+  // El texto de una norma corregido del OCR (2026-11-15, prompt 32): se pega en la ficha de su norma; aquí, solo se reconoce.
+  'texto-de-norma': { modulo: 'Yachay › Normas', registrable: false },
+  // Las láminas desde el documento (2026-11-16, prompt 08 de presentaciones): se pegan en la presentación de su escrito.
+  'laminas': { modulo: 'Yachay › Escritos', registrable: false },
+  // La revisión académica de un escrito (2026-11-15, prompt 02 de escritura): se pega en «Revisar y entregar» del escrito.
+  'revision-de-escrito': { modulo: 'Yachay › Escritos', registrable: false },
+  // El mensaje de envío (2026-10-31, prompt 24): se pega en la ventana «Enviar» del documento; aquí, solo se reconoce.
+  'mensaje-envio': { modulo: 'Gestión documental', registrable: false },
+  'proyecto-ley-recibido': { modulo: 'Mesa de Partes', registrable: false },
+  // El seguimiento de un recibido (2026-11-13, prompt 29): se pega en la pestaña Seguimiento del recibido.
+  'seguimiento-recibido': { modulo: 'Mesa de Partes › Seguimiento', registrable: false },
+  // El análisis documental especializado (2026-11-07, prompt 26): se pega en «Análisis» del recibido que analiza.
+  'analisis-documental': { modulo: 'Mesa de Partes', registrable: false },
 }
 
 /** El `tipo:` del bloque que trae el texto (la misma regla que `partirBloque`); '' si no hay. */

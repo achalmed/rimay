@@ -3,9 +3,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  agruparPorDia, bloqueLargo, claseArchivo, COLORES_PERSONA, colorDePersona, etiquetaDia, fechaCorta, filtrarEquipo, fragmento, fusionar,
+  agruparPorDia, bloqueLargo, claseArchivo, coincidenConversaciones, COLORES_PERSONA, colorDePersona, etiquetaDia, fechaCorta, filtrarEquipo, fragmento, fusionar,
   fusionarReacciones, horaDe, idDelToken, insertarMencion, marcarConsecutivos, mencionEnCurso, noLeidosPrimero, nombreEntidad,
-  ordenarPorNombre, otroDelDirecto, partirBloque, pesoLegible, rutaDestinoChat, secciones, tituloBloque, trozosConMenciones, vistaPrevia,
+  ordenarPorNombre, otroDelDirecto, partirBloque, pesoLegible, rutaDestinoChat, secciones, sinTildes, tituloBloque, trozosConMenciones, vistaPrevia,
   type Canal,
 } from '../src/componentes/chat/mensajes.ts'
 
@@ -78,6 +78,31 @@ test('el id de la sesión sale del sub del JWT', () => {
 const canal = (parcial: Partial<Canal>): Canal => ({
   id: 0, clase: 'grupo', nombre: '', descripcion: '', entidad: '', padre_id: null, visibilidad: 'privado', clave: '',
   archivado: false, miembro: true, papel: '', no_leidos: 0, ultimo: null, ...parcial,
+})
+
+test('búsqueda de la lista: conversaciones y personas por nombre, sin tildes ni mayúsculas', () => {
+  assert.equal(sinTildes('Presupuesto ÑANDÚ'), 'presupuesto nandu')
+  const canales = [
+    canal({ id: 1, clase: 'directo', nombre: 'José Pérez', clave: 'u:1-u:2' }),
+    canal({ id: 2, clase: 'tema', nombre: 'Comisión de Presupuesto' }),
+    canal({ id: 3, clase: 'grupo', nombre: 'Presupuesto 2027' }),
+    canal({ id: 4, clase: 'grupo', nombre: 'Asesores' }),
+    canal({ id: 5, clase: 'grupo', nombre: 'Misiones' }),
+  ]
+  const equipo = [
+    { id: 1, nombre: 'Yo Mismo', cuenta: 'yo', cargo: '', en_linea: false },
+    { id: 2, nombre: 'José Pérez', cuenta: 'jperez', cargo: '', en_linea: true },
+    { id: 3, nombre: 'Pedro Ruiz', cuenta: 'pruiz', cargo: '', en_linea: false },
+  ]
+  // Lo que empieza por lo escrito va antes que lo que solo lo contiene.
+  assert.deepEqual(coincidenConversaciones(canales, equipo, 'PRESUPU', 1).canales.map((c) => c.id), [2, 3])
+  assert.deepEqual(coincidenConversaciones(canales, equipo, 'misi', 1).canales.map((c) => c.id), [5, 2])
+  const r = coincidenConversaciones(canales, equipo, 'pe', 1)
+  assert.deepEqual(r.canales.map((c) => c.id), [1]) // «Pérez» sin tilde
+  // José ya tiene directo (sale como conversación); Pedro aún no; uno mismo nunca.
+  assert.deepEqual(r.personas.map((p) => p.id), [3])
+  assert.deepEqual(coincidenConversaciones(canales, equipo, 'comision', 1).canales.map((c) => c.id), [2])
+  assert.deepEqual(coincidenConversaciones(canales, equipo, '  ', 1), { canales: [], personas: [] })
 })
 
 test('secciones de la lista: directos, grupos y temas con sus subtemas', () => {
@@ -236,6 +261,17 @@ test('formato de WhatsApp y Telegram: *negrita* sin asteriscos y con menciones d
   assert.equal(esMensajeHumano({ autor_id: 3, tarjeta: { ...tarjeta, estilo: 'mensaje' } }), false)
 })
 
+test('la _cursiva_ de WhatsApp y Telegram: el título de la fuente en APA (2026-11-14)', async () => {
+  const { trozosConFormato } = await import('../src/componentes/chat/mensajes.ts')
+  const cursivas = (t: string) => trozosConFormato(t).filter((x) => x.cursiva).map((x) => x.texto)
+  assert.deepEqual(cursivas('BCRP. (2026). _Tasa de referencia_ (Serie PD12301MD).'), ['Tasa de referencia'])
+  // Un nombre con guiones bajos, una dirección o un guion suelto no abren cursiva.
+  assert.deepEqual(cursivas('qillqa_prueba_rimay y https://x.pe/a_b_c/html'), [])
+  assert.deepEqual(cursivas('_ nada _'), [])
+  assert.deepEqual(trozosConFormato('*_Ambas_*').map((x) => [x.texto, x.negrita, !!x.cursiva]), [['Ambas', true, true]])
+  assert.equal(trozosConFormato('Fuente: _Título_.').map((x) => x.texto).join(''), 'Fuente: Título.')
+})
+
 test('mensaje ordenado: la marca en su columna y el texto con sangría colgante (2026-10-18)', async () => {
   const { lineasOrdenadas } = await import('../src/componentes/chat/mensajes.ts')
   const l = lineasOrdenadas('📄 Expediente N° 1\n📑 *OF-1*\n\n📝 ASUNTO:\n"Pide informe"\n- Uno\n   • Dos\n      📍 Hemiciclo\n⚖️ Plazo legal: no indicado\n🕒 Hora: 10:00 h\n1️⃣ Primero')
@@ -279,4 +315,114 @@ test('imágenes pegadas o arrastradas (2026-10-18): solo las anotables, con nomb
   assert.deepEqual(r.map((f) => f.name), ['captura-20261018-090507.png', 'IMG_2031.jpg'])
   assert.ok(esImagenAnotable(foto) && !esImagenAnotable(pdf) && !esImagenAnotable(heic))
   assert.deepEqual(imagenesDeTransferencia(null), [])
+})
+
+test('botones del bot (2026-11-10): la orden y la operación se reconocen solo si vienen completas', async () => {
+  const { esAccionOrden, esAccionOperacion, esAccionDelBot } = await import('../src/componentes/chat/mensajes.ts')
+  assert.ok(esAccionOrden({ accion: 'orden', texto: '/recibido 128', etiqueta: 'Ver el 128' }))
+  assert.ok(!esAccionOrden({ accion: 'orden', texto: '   ', etiqueta: 'Vacía' }))
+  assert.ok(!esAccionOrden({ accion: 'orden', etiqueta: 'Sin texto' }))
+  assert.ok(!esAccionOrden({ accion: 'registrar', texto: 'Registrar' }))
+  assert.ok(esAccionOperacion({ accion: 'operacion', operacion: 7, decision: 's', etiqueta: 'Confirmar' }))
+  assert.ok(esAccionOperacion({ accion: 'operacion', operacion: 7, decision: 'n', etiqueta: 'Cancelar' }))
+  assert.ok(!esAccionOperacion({ accion: 'operacion', decision: 's', etiqueta: 'Sin número' }))
+  assert.ok(!esAccionOperacion({ accion: 'operacion', operacion: 0, decision: 's' }))
+  assert.ok(!esAccionOperacion({ accion: 'operacion', operacion: 1.5, decision: 's' }))
+  assert.ok(!esAccionOperacion({ accion: 'operacion', operacion: 7 }))
+  // Del bot es por la clase, aunque venga incompleta: decide el aspecto, no si se ejecuta.
+  assert.ok(esAccionDelBot({ accion: 'orden' }) && esAccionDelBot({ accion: 'operacion' }))
+  assert.ok(!esAccionDelBot({ texto: 'Abrir', ruta: '/documentos' }) && !esAccionDelBot({ accion: 'herramienta', texto: 'Resumen' }))
+})
+
+test('botones del bot: el rótulo sale de la etiqueta; las acciones de siempre siguen con su texto', async () => {
+  const { rotuloAccion, pesoAccion } = await import('../src/componentes/chat/mensajes.ts')
+  assert.equal(rotuloAccion({ accion: 'orden', texto: '/recibido 128', etiqueta: 'Ver el 128' }), 'Ver el 128')
+  // Sin etiqueta, la orden misma: nunca un botón en blanco.
+  assert.equal(rotuloAccion({ accion: 'orden', texto: ' /hoy ' }), '/hoy')
+  assert.equal(rotuloAccion({ accion: 'operacion', operacion: 3, decision: 's', etiqueta: 'Sí, archivar' }), 'Sí, archivar')
+  assert.equal(rotuloAccion({ accion: 'operacion', operacion: 3, decision: 's' }), 'Confirmar')
+  assert.equal(rotuloAccion({ accion: 'operacion', operacion: 3, decision: 'n', etiqueta: '  ' }), 'Cancelar')
+  assert.equal(rotuloAccion({ accion: 'registrar', texto: 'Registrar en Agenda', mensaje_id: 9 }), 'Registrar en Agenda')
+  assert.equal(rotuloAccion({ texto: 'Abrir', entidad: 'documento:5' }), 'Abrir')
+  assert.equal(rotuloAccion({ ruta: '/agenda' }), '')
+  // «Confirmar» resalta, «Cancelar» va discreto, lo demás no pesa.
+  assert.equal(pesoAccion({ accion: 'operacion', operacion: 3, decision: 's' }), 'principal')
+  assert.equal(pesoAccion({ accion: 'operacion', operacion: 3, decision: 'n' }), 'discreta')
+  assert.equal(pesoAccion({ accion: 'orden', texto: '/hoy' }), 'normal')
+  assert.equal(pesoAccion({ accion: 'registrar', texto: 'Registrar' }), 'normal')
+})
+
+test('botones del bot: Confirmar y Cancelar comparten clave; lo demás va por su lugar en el mensaje', async () => {
+  const { claveAccion } = await import('../src/componentes/chat/mensajes.ts')
+  const si = { accion: 'operacion', operacion: 12, decision: 's' } as const
+  const no = { accion: 'operacion', operacion: 12, decision: 'n' } as const
+  assert.equal(claveAccion(40, si, 0), '40:op12')
+  assert.equal(claveAccion(40, no, 1), claveAccion(40, si, 0))
+  // Otra operación en el mismo mensaje (el servidor lo editó) no hereda la marca de la anterior.
+  assert.notEqual(claveAccion(40, { ...si, operacion: 13 }, 0), claveAccion(40, si, 0))
+  // Las de siempre, como antes: `mensaje:índice` (las marcas guardadas siguen valiendo).
+  assert.equal(claveAccion(40, { accion: 'registrar', texto: 'Registrar', mensaje_id: 40 }, 2), '40:2')
+  assert.equal(claveAccion(40, { accion: 'orden', texto: '/hoy' }, 1), '40:1')
+  // Una operación mal formada no tiene número que compartir.
+  assert.equal(claveAccion(40, { accion: 'operacion', decision: 's' }, 3), '40:3')
+})
+
+test('botones del bot: hasta tres que quepan, en fila; más o de rótulo largo, en lista; sin bot, como siempre', async () => {
+  const { disposicionAcciones } = await import('../src/componentes/chat/mensajes.ts')
+  assert.equal(disposicionAcciones([]), 'clasica')
+  assert.equal(disposicionAcciones([{ texto: 'Abrir', entidad: 'documento:5' }, { accion: 'registrar', texto: 'Registrar en Agenda' }]), 'clasica')
+  const confirmar = [
+    { accion: 'operacion', operacion: 1, decision: 's', etiqueta: 'Confirmar' },
+    { accion: 'operacion', operacion: 1, decision: 'n', etiqueta: 'Cancelar' },
+  ] as const
+  assert.equal(disposicionAcciones([...confirmar]), 'fila')
+  const orden = (etiqueta: string) => ({ accion: 'orden', texto: `/x ${etiqueta}`, etiqueta }) as const
+  assert.equal(disposicionAcciones([orden('Hoy'), orden('Mañana'), orden('Semana')]), 'fila')
+  // Cuatro, aunque sean cortas: lista (nada de nubes de botones).
+  assert.equal(disposicionAcciones([orden('Uno'), orden('Dos'), orden('Tres'), orden('Más')]), 'lista')
+  // Tres de 24 caracteres (el tope de la etiqueta) no caben en un celular: lista.
+  const larga = 'Ver los pendientes de hoy'.slice(0, 24)
+  assert.equal(disposicionAcciones([orden(larga), orden(larga), orden(larga)]), 'lista')
+  // Dos largas tampoco (2 × 28 > 36); una sola, sí.
+  assert.equal(disposicionAcciones([orden(larga), orden(larga)]), 'lista')
+  assert.equal(disposicionAcciones([orden(larga)]), 'fila')
+  // Una acción del bot junto a una de siempre ya no es «clásica».
+  assert.equal(disposicionAcciones([{ texto: 'Abrir', ruta: '/documentos/5' }, orden('Recibido')]), 'fila')
+})
+
+test('la pista del campo: «/ayuda» solo en el tema de consultas, y sin tapar el hilo ni la respuesta', async () => {
+  const { pistaDeCaja } = await import('../src/componentes/chat/mensajes.ts')
+  const consultas = { clase: 'tema', clave: 'consultas', nombre: 'Consultas rápidas' } as Pick<Canal, 'clase' | 'clave' | 'nombre'>
+  const general = { clase: 'tema', clave: 'general', nombre: 'General' } as Pick<Canal, 'clase' | 'clave' | 'nombre'>
+  const directo = { clase: 'directo', clave: null, nombre: 'Ana Ejemplo' } as unknown as Pick<Canal, 'clase' | 'clave' | 'nombre'>
+  assert.equal(pistaDeCaja(consultas, false, false), 'Escriba una orden: /ayuda')
+  assert.equal(pistaDeCaja(general, false, false), 'Mensaje en General')
+  assert.equal(pistaDeCaja(directo, false, false), 'Mensaje para Ana Ejemplo')
+  assert.equal(pistaDeCaja(consultas, true, false), 'Responder en el hilo')
+  assert.equal(pistaDeCaja(consultas, false, true), 'Escriba la respuesta')
+})
+
+test('una respuesta del bot (2026-11-10): negrita, viñetas, líneas vacías y una dirección larga se pintan ordenadas', async () => {
+  const { lineasOrdenadas, trozosConFormato } = await import('../src/componentes/chat/mensajes.ts')
+  const url = 'https://ejemplo.org/documentos/128/expediente-de-prueba-con-un-nombre-muy-largo.pdf?version=3'
+  const texto = `*Pendientes de hoy*\n\n• Oficio 128: responder (${url})\n• Reunión de coordinación, 15:00\n\nEscriba /ayuda para ver más.`
+  const lineas = lineasOrdenadas(texto)
+  assert.deepEqual(lineas.map((l) => [l.marca, l.nivel, l.vacia]), [['', 0, false], ['', 0, true], ['•', 1, false], ['•', 1, false], ['', 0, true], ['', 0, false]])
+  // El título: una sola pieza en negrita, sin los asteriscos.
+  assert.deepEqual(trozosConFormato(lineas[0].texto), [{ texto: 'Pendientes de hoy', mencion: false, negrita: true }])
+  // La dirección entre paréntesis: enlace entero, y el paréntesis de cierre vuelve al texto.
+  const trozos = trozosConFormato(lineas[2].texto)
+  assert.equal(trozos.find((x) => x.enlace)?.enlace, url)
+  assert.equal(trozos.map((x) => x.texto).join(''), `Oficio 128: responder (${url})`)
+  assert.equal(trozos.at(-1)?.texto, ')')
+  // Una orden escrita en la respuesta no es mención ni enlace.
+  assert.ok(trozosConFormato(lineas[5].texto).every((x) => !x.mencion && !x.enlace))
+})
+
+test('la lista halla una conversación con varias palabras y separadores en el nombre (2026-11-13)', async () => {
+  const { coincidenConversaciones } = await import('../src/componentes/chat/mensajes.ts')
+  const canal = { id: 1, nombre: 'Recibidos · Región Ayacucho', clase: 'tema', clave: 'x', no_leidos: 0 } as never
+  const r = coincidenConversaciones([canal], [], 'recibidos region', null)
+  assert.equal(r.canales.length, 1)
+  assert.equal(coincidenConversaciones([canal], [], 'region lima', null).canales.length, 0)
 })

@@ -74,7 +74,7 @@ export default function MenuMas({ ancla, alCerrar, alElegir, visibles }: Props) 
               {separar(f, i) && <Divider sx={{ my: 0.5 }} />}
               <ListItemButton onClick={elegir(f.clave)} sx={{ py: 0.9, gap: 0.5 }}>
                 <ListItemIcon sx={{ minWidth: 48 }}><Circulo color={f.color}>{f.icono}</Circulo></ListItemIcon>
-                <ListItemText primary={f.texto} secondary={f.ayuda} primaryTypographyProps={{ fontSize: 15.5, fontWeight: 600 }} secondaryTypographyProps={{ fontSize: 12.5, noWrap: true }} sx={{ minWidth: 0, my: 0 }} />
+                <ListItemText primary={f.texto} secondary={f.ayuda} primaryTypographyProps={{ fontSize: 16, fontWeight: 600 }} secondaryTypographyProps={{ fontSize: 13, noWrap: true }} sx={{ minWidth: 0, my: 0 }} />
               </ListItemButton>
             </Box>
           ))}

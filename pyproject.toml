@@ -17,5 +17,7 @@ dependencies = ["tiqsi", "fastapi>=0.110", "pydantic-settings>=2", "PyJWT>=2.8",
 sola = ["uvicorn[standard]>=0.30"]
 pruebas = ["pytest>=8", "httpx>=0.27"]
 
-[tool.setuptools]
-packages = ["rimay"]
+# Todos los paquetes de rimay/ (también rimay.ordenes_extra, que se importa al arrancar): una lista a mano dejaba fuera
+# los subpaquetes nuevos de la rueda (revisión del 2026-11-10; lo vigila tests/test_fronteras.py).
+[tool.setuptools.packages.find]
+include = ["rimay*"]

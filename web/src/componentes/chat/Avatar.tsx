@@ -6,7 +6,7 @@
 import Avatar from '@mui/material/Avatar'
 import type { SxProps, Theme } from '@mui/material/styles'
 import { Pieza } from '@qillqa/tiqsi'
-import { colorDePersona } from './mensajes'
+import { colorDePersona, pasoDeEscala } from './mensajes'
 
 /** «María Quispe Rojas» → MQ: nombre y primer apellido, no dos nombres. */
 export function iniciales(nombre: string): string {
@@ -22,7 +22,7 @@ type Props = { id: number | null | undefined; nombre: string; tamano?: number; s
 function Iniciales({ id, nombre, tamano = 36, sx }: Props) {
   return (
     <Avatar sx={[
-      { width: tamano, height: tamano, fontSize: tamano * 0.38, bgcolor: colorDePersona(id ?? nombre), color: '#fff', fontWeight: 700 },
+      { width: tamano, height: tamano, fontSize: pasoDeEscala(tamano * 0.38), bgcolor: colorDePersona(id ?? nombre), color: '#fff', fontWeight: 700 },
       ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
     ]}>
       {iniciales(nombre)}

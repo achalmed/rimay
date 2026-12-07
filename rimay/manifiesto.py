@@ -42,6 +42,14 @@ async def _sembrar(_anfitrion) -> None:
         await svc_chat.sembrar_fabrica(sesion)
 
 
+async def _ordenes(_anfitrion) -> None:
+    """Las órdenes del asistente (las de cada módulo y las de `ordenes_extra`), registradas desde el arranque, haya
+    Telegram o no: una confirmación pulsada en la web justo tras un reinicio encuentra su orden (2026-11-10)."""
+    from rimay import ordenes_extra
+
+    ordenes_extra.cargar()
+
+
 async def _telegram(_anfitrion) -> None:
     """Puente de Telegram (2026-10-12): solo con TELEGRAM_TOKEN; un fallo allá no toca la API."""
     from rimay import telegram as svc_telegram
@@ -50,14 +58,29 @@ async def _telegram(_anfitrion) -> None:
         await svc_telegram.bucle()
 
 
+async def _vencidas(_anfitrion) -> None:
+    """Las confirmaciones que nadie pulsó pierden sus botones al vencer (2026-11-12)."""
+    from rimay import operaciones
+
+    await operaciones.vigilar_vencidas()
+
+
 MANIFIESTO = Manifiesto(
     id="chat", nombre="Chat", version=VERSION, contrato="^0.1",
     routers=[chat.router], prefijos=("/api/chat",),
-    necesita=("identidad.v1",), aprovecha=("redaccion.v1", "registro.v1", "etiquetas.v1", "push.v1", "catalogos.v1"),
-    al_arrancar=[_preparar_base, _sembrar], tareas=[_telegram],
+    necesita=("identidad.v1",), aprovecha=("redaccion.v1", "registro.v1", "etiquetas.v1", "push.v1", "catalogos.v1",
+                                              # Lo que el motor de órdenes y el puente de Telegram leen de cada módulo (se
+                                              # usaban sin declararse; auditoría de integraciones, 2026-11-12).
+                                              "documentos.v1", "relaciones.v1", "proyectos.v1", "semanas.v1", "recibidos.v1",
+                                              "tareas.v1", "agenda.v1", "directorio.v1", "calendario.v1", "normas.v1",
+                                              "cuadernos.v1", "observatorio.v1", "biblioteca.v1", "medios.v2", "piezas.v1",
+                                              "rendiciones.v1", "pdf.v1", "plataforma.v1"),
+    al_arrancar=[_preparar_base, _sembrar, _ordenes], tareas=[_telegram, _vencidas],
     bandeja=BandejaSQL(SesionRimay, BANDEJA),   # lo que avisa a la campana («aviso.nuevo»), tras su commit
     ofrece={"conversaciones.v1": rimay_contrato.CONVERSACIONES_V1},
     eventos={"conversaciones.publicar": [rimay_contrato.al_publicar],
              "conversaciones.actualizar": [rimay_contrato.al_actualizar],
+             "conversaciones.retirar": [rimay_contrato.al_retirar],
+             "conversaciones.mover": [rimay_contrato.al_mover],
              "referencias.reapuntar": [rimay_contrato.al_reapuntar]},
 )

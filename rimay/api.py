@@ -41,7 +41,12 @@ async def _canal(sesion: AsyncSession, cid: int, usuario: Usuario, escribir: boo
     ok = svc.puede_escribir(c, usuario, m is not None) if escribir else svc.puede_leer(c, usuario, m is not None)
     if not ok:
         raise HTTPException(403, "No tiene acceso a este canal." if not escribir else "No puede escribir en este canal.")
+    if escribir and svc.en_pausa(c.clase):
+        raise HTTPException(409, GRUPOS_EN_PAUSA)
     return c, m
+
+
+GRUPOS_EN_PAUSA = "Los grupos y temas del chat están en pausa: escriba por un chat personal."
 
 
 # --- canales ---------------------------------------------------------------------------------
@@ -63,7 +68,8 @@ async def canales(usuario: Usuario = Depends(usuario_actual), sesion: AsyncSessi
     _sin_invitado(usuario)
     lista = await svc.canales_de(sesion, usuario)
     await _llego_la_lista(sesion, usuario, lista)
-    return {"canales": lista, "categorias": list(svc.CATEGORIAS)}
+    # Solo los chats personales mientras los grupos están en pausa (2026-11-23).
+    return {"canales": svc.solo_activos(lista), "categorias": list(svc.CATEGORIAS)}
 
 
 class CanalNuevo(BaseModel):
@@ -119,6 +125,7 @@ class CanalCambio(BaseModel):
     descripcion: str | None = Field(None, max_length=2000)
     categoria: str | None = Field(None, max_length=30)
     archivado: bool | None = None
+    en_telegram: bool | None = None
 
 
 @router.patch("/canales/{cid}")
@@ -127,10 +134,106 @@ async def cambiar_canal(cid: int, datos: CanalCambio, usuario: Usuario = Depends
     c, m = await _canal(sesion, cid, usuario)
     if usuario.rol != "administrador" and not (m and m.papel == "admin"):
         raise HTTPException(403, "Solo quien administra el canal puede cambiarlo.")
-    for k, v in datos.model_dump(exclude_unset=True).items():
+    cambios = datos.model_dump(exclude_unset=True)
+    for k, v in cambios.items():
         setattr(c, k, v.strip() if isinstance(v, str) else v)
     await sesion.commit()
+    # Renombrado o archivado: su tema del grupo de Telegram, igual (2026-11-09).
+    if {"nombre", "archivado", "en_telegram", "categoria"} & set(cambios):
+        from rimay import telegram as svc_telegram
+
+        if svc_telegram.lee_el_grupo():
+            svc_telegram.en_segundo_plano(svc_telegram.sincronizar_temas(solo=c.id))   # solo este tema (2026-11-10)
     return svc.canal_dict(c)
+
+
+class Fusion(BaseModel):
+    destino_id: int
+
+
+@router.post("/canales/{cid}/fusionar")
+async def fusionar_canal(cid: int, datos: Fusion, usuario: Usuario = Depends(usuario_actual), sesion: AsyncSession = Depends(obtener_sesion_rimay)) -> dict:
+    """Fusiona este tema en otro sin perder nada (2026-11-09): sus mensajes e integrantes pasan al destino, este queda
+    archivado con la nota de adónde fue y lo que el sistema publicaba aquí llega al destino. Solo el administrador."""
+    _sin_invitado(usuario)
+    if usuario.rol != "administrador":
+        raise HTTPException(403, "Solo el administrador fusiona temas.")
+    origen, _ = await _canal(sesion, cid, usuario)
+    destino, _ = await _canal(sesion, datos.destino_id, usuario)
+    try:
+        hecho = await svc.fusionar(sesion, origen, destino, usuario.id)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from None
+    from rimay import telegram as svc_telegram
+
+    if svc_telegram.lee_el_grupo():
+        svc_telegram.en_segundo_plano(svc_telegram.cerrar_tema_fusionado(origen, destino))
+    for c in (origen, destino):
+        difusor.publicar(await svc.lectores_de(sesion, c), {"tipo": "canal", "canal": svc.canal_dict(c)})
+    return {**hecho, "origen": svc.canal_dict(origen), "destino": svc.canal_dict(destino)}
+
+
+# --- vaciar un tema (2026-11-23, Edison): solo el administrador, con vista previa y vuelta atrás (rimay/vaciar.py) ------
+
+
+@router.get("/canales/{cid}/vaciar")
+async def vaciar_vista_previa(cid: int, usuario: Usuario = Depends(usuario_actual), sesion: AsyncSession = Depends(obtener_sesion_rimay)) -> dict:
+    """Cuántos mensajes y archivos se ocultarían al vaciar el tema, sin tocar nada."""
+    from rimay import vaciar
+
+    if usuario.rol != "administrador":
+        raise HTTPException(403, "Solo el administrador vacía un tema.")
+    c, _ = await _canal(sesion, cid, usuario)
+    return await vaciar.vista_previa(sesion, c)
+
+
+@router.post("/canales/{cid}/vaciar")
+async def vaciar_canal(cid: int, usuario: Usuario = Depends(usuario_actual), sesion: AsyncSession = Depends(obtener_sesion_rimay)) -> dict:
+    """Vacía el tema: sus mensajes vigentes se ocultan en un lote que se restaura entero durante 30 días. Telegram no se
+    toca, salvo con «Borrar también en Telegram» en la sincronización."""
+    from rimay import control_bot, vaciar
+
+    if usuario.rol != "administrador":
+        raise HTTPException(403, "Solo el administrador vacía un tema.")
+    c, _ = await _canal(sesion, cid, usuario)
+    try:
+        lote, mensajes = await vaciar.vaciar(sesion, c, usuario.nombre_usuario or usuario.nombre_completo)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from None
+    copias = [(bool(m.autor_id), dict(m.telegram)) for m in mensajes if (m.telegram or {}).get("id")]
+    if copias and control_bot.borra_en_telegram(await control_bot.leer()):
+        from rimay import telegram
+
+        for de_persona, copia in copias:
+            telegram.en_segundo_plano(telegram.borrar_copia_persona(copia) if de_persona else telegram.retirar_copias([copia]))
+    difusor.publicar(await svc.lectores_de(sesion, c), {"tipo": "canal", "canal": svc.canal_dict(c), "vaciado": True})
+    return lote
+
+
+@router.get("/vaciados")
+async def vaciados(usuario: Usuario = Depends(usuario_actual), sesion: AsyncSession = Depends(obtener_sesion_rimay)) -> dict:
+    """Los vaciados que aún se pueden restaurar (solo el administrador)."""
+    from rimay import vaciar
+
+    if usuario.rol != "administrador":
+        raise HTTPException(403, "Solo el administrador ve los vaciados.")
+    return {"lotes": await vaciar.lotes_vigentes(sesion), "plazo_dias": vaciar.PLAZO_DIAS}
+
+
+@router.post("/vaciados/{lote_id}/restaurar")
+async def restaurar_vaciado(lote_id: str, usuario: Usuario = Depends(usuario_actual), sesion: AsyncSession = Depends(obtener_sesion_rimay)) -> dict:
+    from rimay import vaciar
+
+    if usuario.rol != "administrador":
+        raise HTTPException(403, "Solo el administrador restaura un vaciado.")
+    try:
+        hecho = await vaciar.restaurar(sesion, lote_id[:40])
+    except LookupError as e:
+        raise HTTPException(404, str(e)) from None
+    c = await sesion.get(Canal, hecho["canal_id"])
+    if c is not None:
+        difusor.publicar(await svc.lectores_de(sesion, c), {"tipo": "canal", "canal": svc.canal_dict(c), "vaciado": False})
+    return hecho
 
 
 class Miembros(BaseModel):
@@ -204,6 +307,8 @@ async def mensajes(cid: int, antes_id: int | None = None, desde_id: int | None =
     _sin_invitado(usuario)
     c, _ = await _canal(sesion, cid, usuario)
     q = select(Mensaje).where(Mensaje.canal_id == c.id)
+    # Un aviso del sistema retirado (pasó a otro tema del tablero, 2026-11-09) no se lista; el de una persona sí («Mensaje eliminado»).
+    q = q.where(or_(Mensaje.eliminado_en.is_(None), Mensaje.autor_id.is_not(None)))
     q = q.where(Mensaje.padre_id == padre_id) if padre_id else q.where(Mensaje.padre_id.is_(None))
     if antes_id:
         q = q.where(Mensaje.id < antes_id)
@@ -261,22 +366,90 @@ async def enviar(cid: int, datos: MensajeNuevo, usuario: Usuario = Depends(usuar
         if citado is None or citado.canal_id != c.id:
             raise HTTPException(422, "El mensaje citado no es de este canal.")
     archivos = [a for a in datos.archivos if svc.entidad_valida(a.get("referencia", "")) or a.get("archivo")]
-    m = await svc.publicar(sesion, c, autor=usuario, texto=datos.texto, padre_id=datos.padre_id, entidad=datos.entidad, archivos=archivos, responde_a_id=datos.responde_a_id)
-    await _reconocer_y_contestar(sesion, c, m, con_pdf=False)
+    from rimay import herramientas, ordenes_web
+    from rimay import telegram
+
+    # ¿Es para el asistente? (2026-11-10): una orden «/» conocida o, en Consultas o dirigida a él, una frase. Se publica en
+    # el tema como cualquier mensaje, pero no se reconoce como bloque pegado, no corre una herramienta ni sale a Telegram:
+    # la respuesta llega como mensaje del sistema en el mismo tema (`ordenes_web`). Decidirlo nunca lanza.
+    ctx = ordenes_web.contexto_de(usuario, c)
+    # Contestar a un mensaje del asistente (citándolo o en su hilo) puede traer los datos que su formulario pidió.
+    responde_a = datos.responde_a_id or datos.padre_id
+    al_asistente = ordenes_web.es_para_el_asistente(datos.texto, ctx, de_herramientas=herramientas.es_tema(c),
+                                                    con_archivos=bool(archivos), usuario_bot=telegram.nombre_del_bot(),
+                                                    responde_a=responde_a)
+    # Lo que se le pide al asistente no suena ni manda push a los demás del canal (revisión del 2026-11-10): «Ana: /pendientes»
+    # no es un mensaje para ellos.
+    m = await svc.publicar(sesion, c, autor=usuario, texto=datos.texto, padre_id=datos.padre_id, entidad=datos.entidad, archivos=archivos,
+                           responde_a_id=datos.responde_a_id, alertar=not al_asistente)
+    reconocido = False
+    if not al_asistente and not herramientas.es_tema(c):   # en un tema de Herramientas no se reconoce un bloque pegado (2026-11-09)
+        reconocido = await _reconocer_y_contestar(sesion, c, m, con_pdf=False)
     await sesion.commit()
     autores = {usuario.id: usuario.nombre_completo or usuario.nombre_usuario}
+    if al_asistente:
+        # En segundo plano: la respuesta HTTP no espera al módulo, y un fallo del asistente no toca el mensaje ya enviado.
+        herramientas.lanzar(ordenes_web.atender_en_canal(c.id, datos.texto, ctx, datos.padre_id, responde_a))
+        return svc.mensaje_dict(m, autores, archivos)
+    if herramientas.es_tema(c):
+        # El enlace (descargas) o la palabra que contesta al menú: la herramienta corre en segundo plano.
+        herramientas.lanzar(herramientas.atender(c, [m.id], datos.texto, [a.get("nombre", "") for a in archivos if a.get("archivo")]))
+    # Lo escrito en el canal de un grupo de Telegram (2026-11-07) o en un tema abierto (2026-11-09, a su tema de Telegram)
+    # sale al grupo, en segundo plano: ni la espera ni un fallo de red tocan al chat.
+    if (c.entidad or "").startswith("telegram:") or (telegram.lee_el_grupo() and telegram.es_tema_publico(c)):
+        from rimay import control_bot
+
+        if not control_bot.sale_lo_escrito(reconocido, await control_bot.leer()):
+            # Lo pegado con el resultado de un prompt (2026-11-23, Edison: «solo lo escrito por las personas, no lo
+            # automático»): al registrarlo, el sistema publica su aviso en su tema; el bloque tal cual no sale al grupo.
+            return svc.mensaje_dict(m, autores, archivos)
+        # Anotada hasta que sale (2026-11-12, hueco I): un reinicio con el envío en curso ya no la pierde.
+        await telegram.encolar("persona", c, m.id, {"texto": datos.texto, "usuario": usuario.nombre_usuario or usuario.nombre_completo,
+                                                    "archivos": archivos})
     return svc.mensaje_dict(m, autores, archivos)
 
 
-async def _reconocer_y_contestar(sesion: AsyncSession, c: Canal, m: Mensaje, con_pdf: bool) -> None:
+class Decision(BaseModel):
+    decision: str = Field(pattern="^[sn]$")   # «s» confirma, «n» cancela
+
+
+# Por qué una operación no se pudo resolver, como código HTTP: el cliente quita los botones con 404, 409 y 410.
+_CODIGO_NO_PROCEDE = {"no_existe": 404, "ya_resuelta": 409, "vencida": 410, "ajena": 403}
+
+
+@router.post("/operaciones/{oid}")
+async def resolver_operacion(oid: int, datos: Decision, usuario: Usuario = Depends(usuario_actual)) -> dict:
+    """«Confirmar» o «Cancelar» de un cambio pedido al asistente (2026-11-10, `rimay/operaciones.py`): solo quien lo pidió
+    o un administrador. El mensaje de la confirmación pierde sus botones en todas las pantallas y el resultado sale como
+    mensaje del sistema en el tema donde se pidió; aquí solo vuelve su texto."""
+    from rimay import operaciones, ordenes_web
+
+    _sin_invitado(usuario)
+    # El lugar es el de la petición: así «Mis notas» sigue siendo privado al confirmar (2026-11-12).
+    ctx = await ordenes_web.contexto_de_operacion(usuario, oid)
+    try:
+        texto = await ordenes_web.resolver(oid, datos.decision, ctx)
+    except operaciones.NoProcede as e:
+        # Vencida o ya resuelta: los botones tampoco sirven en las otras pantallas ni al recargar (como en Telegram). Sin
+        # esto, la confirmación vencida conservaba «Confirmar» y «Cancelar» guardados (prueba aislada del 2026-11-10).
+        if e.quitar_botones:
+            await operaciones.quitar_botones(oid)
+        raise HTTPException(_CODIGO_NO_PROCEDE.get(e.motivo, 409), e.mensaje) from None
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from None
+    return {"ok": True, "texto": texto}
+
+
+async def _reconocer_y_contestar(sesion: AsyncSession, c: Canal, m: Mensaje, con_pdf: bool) -> bool:
     """Si el mensaje trae un bloque `tipo: …`, el sistema contesta en el mismo hilo con lo que
     reconoció y los botones «Registrar» / «Abrir y revisar» (fase 9.3). Qué se reconoce y adónde
-    lleva lo dice Qillqa («registro.v1», Rimay R1b)."""
+    lleva lo dice Qillqa («registro.v1», Rimay R1b). → si lo reconoció."""
     registro = svc.registro()
     r = registro.reconocer_mensaje(m.texto or "", m.id, con_pdf) if registro is not None else None
     if r is None:
-        return
+        return False
     await svc.publicar(sesion, c, autor=None, texto=r["texto"], padre_id=m.padre_id or None, entidad="", acciones=r["acciones"])
+    return True
 
 
 @router.get("/mensajes/{mid}")
@@ -322,7 +495,25 @@ async def registrar_mensaje(mid: int, usuario: Usuario = Depends(usuario_actual)
     acciones = [{"texto": "Abrir", "entidad": entidad}] if entidad and svc.entidad_valida(entidad) else []
     r = await svc.publicar(sesion, c, autor=None, texto=f"{usuario.nombre_completo}: {texto}", padre_id=m.padre_id or None, entidad=entidad if svc.entidad_valida(entidad) else "", acciones=acciones)
     await sesion.commit()
+    await _preguntar_impreso(sesion, c, entidad, usuario.id, m.padre_id or None)
     return {"texto": texto, "entidad": entidad, "mensaje": svc.mensaje_dict(r, {})}
+
+
+async def _preguntar_impreso(sesion: AsyncSession, c, entidad: str, usuario_id: int, padre_id: int | None) -> None:
+    """«¿Se recibió impreso?» con Sí y No, si lo registrado es un recibido que parece escaneo (`rimay/impreso.py`). Los
+    botones son atajos a `/impreso <n.º> si|no`; al contestarse, se quitan. Nunca lanza: el registro ya quedó hecho."""
+    from rimay import impreso
+
+    n = await impreso.preguntar(entidad, usuario_id)
+    if n is None:
+        return
+    try:
+        q = await svc.publicar(sesion, c, autor=None, texto=impreso.texto_pregunta(n), padre_id=padre_id,
+                               acciones=impreso.acciones_web(n))
+        await sesion.commit()
+        await impreso.anotar_web(n, q.id)
+    except Exception:  # noqa: BLE001
+        log.exception("Chat: no se pudo preguntar si el recibido %s llegó impreso", n)
 
 
 @router.post("/canales/{cid}/archivos")
@@ -365,6 +556,16 @@ async def subir_archivos(cid: int, archivos: list[UploadFile] = File(...), texto
         rel, sha, bytes_ = svc.guardar_archivo(destino, nombre)
         guardados.append({"archivo": rel, "nombre": nombre, "bytes": bytes_, "sha256": sha, "duracion_ms": dur})
     m = await svc.publicar(sesion, c, autor=usuario, texto=texto, padre_id=padre_id, archivos=guardados)
+    from rimay import herramientas
+
+    if herramientas.es_tema(c):
+        # En un tema de Herramientas (2026-11-09) el archivo va a la herramienta, no a la Mesa de Partes ni a la Mediateca.
+        await sesion.commit()
+        herramientas.lanzar(herramientas.atender(c, [m.id], texto, [g["nombre"] for g in guardados]))
+        archivos_dict = await svc.archivos_de(sesion, [m.id])
+        carga = svc.mensaje_dict(m, {usuario.id: usuario.nombre_completo}, archivos_dict.get(m.id))
+        difusor.publicar(await svc.lectores_de(sesion, c), {"tipo": "mensaje_editado", "canal_id": c.id, "mensaje": carga})
+        return carga
     filas = (await sesion.execute(select(MensajeArchivo).where(MensajeArchivo.mensaje_id == m.id))).scalars().all()
     # Una imagen es conversación salvo que el mensaje traiga el bloque `documento-recibido` (2026-10-18).
     con_bloque = svc.bloque_recibido(texto)
@@ -429,7 +630,33 @@ async def registrar_archivo(aid: int, usuario: Usuario = Depends(usuario_actual)
     acciones = [{"texto": "Abrir", "entidad": entidad}] if entidad else []
     r = await svc.publicar(sesion, c, autor=None, texto=f"{usuario.nombre_completo}: {texto}", padre_id=m.padre_id or None, entidad=entidad, acciones=acciones)
     await sesion.commit()
+    await _preguntar_impreso(sesion, c, entidad, usuario.id, m.padre_id or None)
     return {"texto": texto, "entidad": entidad, "mensaje": svc.mensaje_dict(r, {})}
+
+
+class Herramienta(BaseModel):
+    herramienta: str = Field(min_length=1, max_length=30)
+
+
+@router.post("/mensajes/{mid}/herramienta")
+async def usar_herramienta(mid: int, datos: Herramienta, usuario: Usuario = Depends(usuario_actual),
+                           sesion: AsyncSession = Depends(obtener_sesion_rimay)) -> dict:
+    """Una opción del menú de Herramientas (2026-11-09): corre en segundo plano sobre el mensaje `mid` (y los de su
+    pedido) y sale del menú, aquí y en Telegram; el resultado llega al tema como mensaje del sistema. Cada opción, una vez."""
+    from rimay import herramientas
+
+    _sin_invitado(usuario)
+    m = await sesion.get(Mensaje, mid)
+    if m is None or m.eliminado_en:
+        raise HTTPException(404, "El mensaje no existe.")
+    c, _ = await _canal(sesion, m.canal_id, usuario, escribir=True)
+    if not herramientas.es_tema(c):
+        raise HTTPException(422, "Este tema no es de Herramientas.")
+    # Quién pulsó (2026-11-12): el trabajo queda a su nombre y lo ve en /trabajos, no a nombre del autor del archivo.
+    ok, texto = await herramientas.elegir(m.id, datos.herramienta, c.id, quien=usuario.id)
+    if not ok:
+        raise HTTPException(409, texto)
+    return {"texto": texto}
 
 
 class Reaccion(BaseModel):
@@ -486,6 +713,10 @@ async def editar(mid: int, datos: MensajeCambio, usuario: Usuario = Depends(usua
     c, _ = await _canal(sesion, m.canal_id, usuario, escribir=True)
     m.texto, m.editado_en = datos.texto.strip(), datetime.now(timezone.utc)
     await sesion.commit()
+    if (m.telegram or {}).get("id"):   # su copia en el grupo de Telegram, igual (2026-11-09)
+        from rimay import telegram
+
+        telegram.en_segundo_plano(telegram.editar_copia_persona(c, usuario.nombre_usuario or usuario.nombre_completo, m.texto, dict(m.telegram)))
     carga = svc.mensaje_dict(m, {usuario.id: usuario.nombre_completo})
     difusor.publicar(await svc.lectores_de(sesion, c), {"tipo": "mensaje_editado", "canal_id": c.id, "mensaje": carga})
     return carga
@@ -503,6 +734,15 @@ async def eliminar(mid: int, usuario: Usuario = Depends(usuario_actual), sesion:
     c, _ = await _canal(sesion, m.canal_id, usuario)
     m.eliminado_en = datetime.now(timezone.utc)
     await sesion.commit()
+    from rimay import control_bot
+
+    if (m.telegram or {}).get("id") and control_bot.borra_en_telegram(await control_bot.leer()):
+        # Su copia en el grupo de Telegram sale también (2026-11-09), solo con «Borrar también en Telegram» (2026-11-23,
+        # Edison: «borrar en Qillqa no debe borrar en Telegram»; de fábrica, apagado).
+        from rimay import telegram
+
+        copia = dict(m.telegram)
+        telegram.en_segundo_plano(telegram.borrar_copia_persona(copia) if m.autor_id else telegram.retirar_copias([copia]))
     difusor.publicar(await svc.lectores_de(sesion, c), {"tipo": "mensaje_eliminado", "canal_id": c.id, "mensaje_id": m.id})
     return {"ok": True}
 
@@ -534,7 +774,7 @@ async def no_leidos(usuario: Usuario = Depends(usuario_actual), sesion: AsyncSes
         return {"total": 0}
     lista = await svc.canales_de(sesion, usuario)
     await _llego_la_lista(sesion, usuario, lista)  # el contador de la barra: la app está abierta en algún lado
-    return {"total": sum(c["no_leidos"] for c in lista if not c.get("silenciado"))}
+    return {"total": sum(c["no_leidos"] for c in svc.solo_activos(lista) if not c.get("silenciado"))}
 
 
 @router.get("/equipo")

@@ -24,6 +24,9 @@ sin claves foráneas hacia Qillqa); las crea `servicios/rimay_db.py`, en su base
 - `mensajes.tarjeta` (2026-10-13): lo que el sistema publica se pinta como tarjeta ordenada
   ({que, icono, titulo, detalle, meta}); el texto sigue siendo la verdad para buscar y para la lista.
 - Los dispositivos que reciben avisos push (`suscripciones_push`) son de la plataforma: `modelos_push.py`.
+- `operaciones_chat` (2026-11-10): cada cambio pedido al asistente desde el chat o desde Telegram, con quién lo pidió,
+  dónde, qué iba a hacer y cómo terminó (pendiente, hecha, cancelada, vencida, rechazada, fallida). La lleva
+  `rimay/operaciones.py`; nada se borra.
 Búsqueda: índice GIN sobre `to_tsvector('spanish', texto)` (main.py).
 """
 from __future__ import annotations
@@ -59,6 +62,9 @@ class Canal(BaseRimay):
     # Sección de la lista (2026-10-13): Equipo, Documentos, Agenda, Legislativo, Prensa y medios… ('' = sin sección).
     categoria: Mapped[str] = mapped_column(String(30), default="")
     archivado: Mapped[bool] = mapped_column(default=False)
+    # Sale al grupo de Telegram (2026-11-09): solo los temas del equipo que lo tienen encendido; un directo, un grupo o
+    # «Mis notas», nunca (`telegram.es_tema_publico`).
+    en_telegram: Mapped[bool] = mapped_column(default=True)
     creado_por: Mapped[int | None] = mapped_column(Integer, nullable=True)
     creado_en: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     ultimo_mensaje_en: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -98,6 +104,9 @@ class Mensaje(BaseRimay):
     respuestas: Mapped[int] = mapped_column(Integer, default=0)
     # Tarjeta de un mensaje del sistema (2026-10-13): {que, icono, titulo, detalle, meta}; {} = texto llano.
     tarjeta: Mapped[dict] = mapped_column(JSONB, default=dict)
+    # Su copia en el grupo de Telegram (2026-11-09): {"chat": "-100…", "id": 123, "hilo": 45}; {} = no salió allá. Con
+    # ella se borra o se edita allá lo que aquí se retira o se pone al día.
+    telegram: Mapped[dict] = mapped_column(JSONB, default=dict)
     editado_en: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     eliminado_en: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     creado_en: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
@@ -153,6 +162,22 @@ class EncuestaVoto(BaseRimay):
     creado_en: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class CopiaPendiente(BaseRimay):
+    """Una copia a Telegram que publica un mensaje nuevo, anotada hasta que sale (2026-11-12, hueco I): si la API se
+    reinicia con el envío en curso, el puente la reintenta al arrancar (`telegram.reanudar_pendientes`). «persona»: lo que
+    alguien escribió en el chat (`reenviar_al_grupo`); «sistema»: un aviso de un módulo (`difundir_sistema`)."""
+
+    __tablename__ = "rimay_telegram_pendientes"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    operacion: Mapped[str] = mapped_column(String(20))
+    mensaje_id: Mapped[int] = mapped_column(Integer, index=True)
+    canal_id: Mapped[int] = mapped_column(Integer)
+    datos: Mapped[dict] = mapped_column(JSONB, default=dict)
+    intentos: Mapped[int] = mapped_column(Integer, default=0)
+    creado_en: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class AjusteRimay(BaseRimay):
     """Los ajustes del chat (R3): los temas de fábrica ya sembrados («chat_canales_fabrica») y hasta dónde leyó el
     puente de Telegram («telegram_offset»). Antes vivían en `ajustes` de la plataforma; se copian aquí una vez."""
@@ -161,6 +186,35 @@ class AjusteRimay(BaseRimay):
 
     clave: Mapped[str] = mapped_column(String(60), primary_key=True)
     valor: Mapped[dict] = mapped_column(JSONB, default=dict)
+
+
+class OperacionChat(BaseRimay):
+    """Un cambio pedido al asistente (2026-11-10): nace «pendiente» con lo que hará, y quien lo pidió lo confirma o lo
+    cancela. Es también la auditoría de lo que se hizo desde el chat: los rechazos por permiso quedan aquí."""
+
+    __tablename__ = "operaciones_chat"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    orden: Mapped[str] = mapped_column(String(40), default="", index=True)       # el nombre de la orden, sin «/»
+    argumentos: Mapped[str] = mapped_column(Text, default="")                     # lo que se escribió tras la orden
+    datos: Mapped[dict] = mapped_column(JSONB, default=dict)                      # lo validado: lo recibe `aplicar`
+    resumen: Mapped[str] = mapped_column(Text, default="")                        # lo que se mostró para confirmar
+    # pendiente | hecha | cancelada | vencida | rechazada | fallida
+    estado: Mapped[str] = mapped_column(String(12), default="pendiente", index=True)
+    usuario_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)   # la cuenta de Qillqa (número)
+    cuenta: Mapped[str] = mapped_column(String(80), default="")
+    rol: Mapped[str] = mapped_column(String(20), default="")
+    origen: Mapped[str] = mapped_column(String(10), default="")                   # telegram | web
+    canal_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    tema: Mapped[str] = mapped_column(String(80), default="")
+    resultado: Mapped[str] = mapped_column(Text, default="")                      # texto corto de lo que se hizo
+    error: Mapped[str] = mapped_column(Text, default="")                          # texto corto de por qué no se hizo
+    # Dónde se pintó la confirmación, para quitarle los botones al resolverla:
+    # {"origen": "telegram", "chat": "-100…", "id": 123} o {"origen": "web", "canal_id": 4, "mensaje_id": 88}.
+    mensaje: Mapped[dict] = mapped_column(JSONB, default=dict)
+    creada_en: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
+    resuelta_en: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    resuelta_por: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
 # Su bandeja de salida (Rimay R2, 2026-10-20): lo que el chat avisa a la campana («aviso.nuevo»: una mención, un
