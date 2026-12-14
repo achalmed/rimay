@@ -21,11 +21,12 @@ import InsertDriveFileOutlinedIcon from '@mui/icons-material/InsertDriveFileOutl
 import LinkIcon from '@mui/icons-material/Link'
 import MicNoneOutlinedIcon from '@mui/icons-material/MicNoneOutlined'
 import PollOutlinedIcon from '@mui/icons-material/PollOutlined'
+import QuickreplyOutlinedIcon from '@mui/icons-material/QuickreplyOutlined'
 import TaskAltOutlinedIcon from '@mui/icons-material/TaskAltOutlined'
 import { PALETA } from '@qillqa/tiqsi'
 import { Circulo, HojaInferior } from '@qillqa/tiqsi/estilo'
 
-export type OpcionMas = 'archivo' | 'voz' | 'encuesta' | 'tarea' | 'agenda' | 'prompt' | 'enlazar' | 'vincular'
+export type OpcionMas = 'archivo' | 'voz' | 'encuesta' | 'tarea' | 'agenda' | 'prompt' | 'enlazar' | 'vincular' | 'rapidas'
 
 interface Fila {
   clave: OpcionMas
@@ -53,6 +54,7 @@ const FILAS: Fila[] = [
   { clave: 'prompt', texto: 'Pegar resultado de un prompt', ayuda: 'Basta pegarlo en la caja: el chat lo reconoce', icono: <ContentPasteOutlinedIcon />, color: PALETA.dorado },
   { clave: 'enlazar', texto: 'Enlazar algo del sistema', ayuda: 'Un documento, un recibido, una semana…', icono: <LinkIcon />, color: PALETA.textoTenue },
   { clave: 'vincular', texto: 'Vincular el mensaje', ayuda: 'Queda ligado a un proyecto, documento o semana', icono: <LinkIcon sx={{ opacity: 0.7 }} />, color: PALETA.textoTenue },
+  { clave: 'rapidas', texto: 'Respuestas rápidas', ayuda: 'Sus frases frecuentes: editarlas, mostrarlas u ocultarlas', icono: <QuickreplyOutlinedIcon />, color: PALETA.textoTenue },
 ]
 
 export default function MenuMas({ ancla, alCerrar, alElegir, visibles }: Props) {
@@ -63,7 +65,7 @@ export default function MenuMas({ ancla, alCerrar, alElegir, visibles }: Props) 
     alCerrar()
     alElegir(o)
   }
-  const separar = (f: Fila, i: number) => f.clave === 'enlazar' && i > 0
+  const separar = (f: Fila, i: number) => (f.clave === 'enlazar' || f.clave === 'rapidas') && i > 0
 
   if (celular) {
     return (

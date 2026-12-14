@@ -404,6 +404,8 @@ def test_el_desplazamiento_se_guarda_por_actualizacion(monkeypatch):
     monkeypatch.setattr(tg, "_atender", atender)
     monkeypatch.setattr(tg, "registrar_ordenes", nada)
     monkeypatch.setattr(tg, "sincronizar_temas", nada)
+    monkeypatch.setattr(tg, "poner_boton_de_menu", nada)
+    monkeypatch.setattr(tg, "anclar_acceso", nada)
     monkeypatch.setattr(tg.httpx, "AsyncClient", Cliente)
     monkeypatch.setattr(tg.asyncio, "sleep", nada)
     tg._VISTAS.clear()

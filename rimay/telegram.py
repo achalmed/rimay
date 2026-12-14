@@ -364,6 +364,149 @@ async def registrar_ordenes() -> bool:
         return False
 
 
+def enlace_de_la_mini_app(bot: str, app: str) -> str:
+    """El enlace que abre la Mini App por su pantalla de inicio (puro): `t.me/<bot>/<app>`, el de «Abrir en Qillqa» sin
+    `startapp`. Vacío sin bot o sin Mini App declarada."""
+    return f"https://t.me/{bot}/{app}" if bot and app else ""
+
+
+def boton_de_menu(bot: str, app: str) -> dict | None:
+    """El botón que Telegram pone JUNTO AL CAMPO DE TEXTO, a la izquierda (puro): abre la Mini App por su propio enlace
+    `t.me/<bot>/<app>`, el mismo de «Abrir en Qillqa», así que no hay otra dirección que mantener. None sin Mini App
+    declarada. No es un botón de mensaje (2026-11-10 y 2026-12-07 siguen en pie): es del chat, y Telegram solo lo ofrece
+    en el CHAT PRIVADO con el bot; en un grupo ese sitio no lo ocupa ningún bot (Bot API, `setChatMenuButton`)."""
+    enlace = enlace_de_la_mini_app(bot, app)
+    return {"type": "web_app", "text": "Qillqa", "web_app": {"url": enlace}} if enlace else None
+
+
+async def poner_boton_de_menu() -> bool:
+    """Deja el botón de menú del chat privado como dice `TELEGRAM_MINI_APP` (2026-12-09, Edison al probar la Mini App:
+    «el botón debe estar aquí, el botón de inicio»). Declarada: el botón «Qillqa», que la abre. Sin declarar: si quedó
+    un botón de Mini App de antes, vuelve al menú «/» de siempre, y si no, no se toca nada. Verdadero si el botón quedó
+    como corresponde; nunca lanza ni detiene el arranque."""
+    if not activo():
+        return False
+    import json
+
+    app = config.telegram_mini_app.strip()
+    boton = boton_de_menu(await _nombre_del_bot(), app) if app else None   # sin Mini App no hace falta el getMe
+    if boton is None:
+        codigo, cuerpo = await _mandar_sin_pausa("getChatMenuButton", {}, None, 15)
+        if codigo != 200 or (cuerpo.get("result") or {}).get("type") != "web_app":
+            return codigo == 200
+        codigo, cuerpo = await _mandar_sin_pausa("setChatMenuButton", {}, None, 15)   # sin botón: el de por defecto
+        if codigo == 200:
+            log.info("Telegram: el chat privado con el bot volvió al menú de órdenes (ya no hay Mini App declarada).")
+    else:
+        codigo, cuerpo = await _mandar_sin_pausa("setChatMenuButton", {"menu_button": json.dumps(boton)}, None, 15)
+        if codigo == 200:
+            log.info("Telegram: el chat privado con el bot tiene el botón «Qillqa», que abre la Mini App.")
+    if codigo != 200:
+        log.warning("Telegram no aceptó el botón de menú (%s): %s", codigo, cuerpo.get("description") or "sin detalle")
+    return codigo == 200
+
+
+# --- el acceso anclado (2026-12-09, Edison: «Sí, ancla el mensaje») -------------------------------------------------
+# En un GRUPO Telegram no da botón de menú a ningún bot: la entrada fija a la Mini App es un mensaje ANCLADO en el
+# General, con el enlace escrito (sin botón de mensaje: 2026-11-10 y 2026-12-07 siguen en pie). Lo gobierna la misma
+# variable que el botón del chat privado, `TELEGRAM_MINI_APP`: declarada, el mensaje está; retirada, se quita.
+CLAVE_ACCESO = "telegram_acceso"
+ACCESO_RETIRADO = "Qillqa ya no se abre desde este mensaje."
+
+
+def texto_del_acceso(enlace: str) -> str:
+    """El mensaje anclado, en el HTML del Bot API (puro). La primera línea es la que Telegram enseña en la barra de lo
+    anclado; el enlace lleva su vista previa, que es de Telegram y trae con qué abrir la Mini App de un toque."""
+    return f'<b>Qillqa en Telegram</b>\nSe abre aquí mismo, sin contraseña: <a href="{enlace}">Abrir Qillqa</a>'
+
+
+def _dice(cuerpo: dict, frase: str) -> bool:
+    return frase in str(cuerpo.get("description") or "").lower()
+
+
+async def _leer_acceso(sesion) -> int | None:
+    """El id del mensaje anclado que el puente publicó en el grupo configurado; None si no hay o era de otro grupo."""
+    from rimay.modelos import AjusteRimay
+
+    fila = await sesion.get(AjusteRimay, CLAVE_ACCESO)
+    valor = dict(fila.valor or {}) if fila else {}
+    return int(valor["mensaje"]) if valor.get("mensaje") and valor.get("chat") == str(config.telegram_chat) else None
+
+
+async def _guardar_acceso(sesion, mensaje: int | None) -> None:
+    from rimay.modelos import AjusteRimay
+
+    valor = {"chat": str(config.telegram_chat), "mensaje": int(mensaje)} if mensaje else {}
+    fila = await sesion.get(AjusteRimay, CLAVE_ACCESO)
+    if fila:
+        fila.valor = valor
+    else:
+        sesion.add(AjusteRimay(clave=CLAVE_ACCESO, valor=valor))
+    await sesion.commit()
+
+
+async def _retirar_acceso(mensaje: int) -> bool:
+    """Quita del grupo el mensaje anclado: lo desancla y lo borra; si Telegram ya no deja borrarlo, queda desanclado y
+    reducido a una línea que no promete nada. Verdadero si ya no ofrece el enlace."""
+    await _mandar("unpinChatMessage", {"chat_id": config.telegram_chat, "message_id": mensaje})
+    codigo, cuerpo = await _mandar("deleteMessage", {"chat_id": config.telegram_chat, "message_id": mensaje})
+    if codigo == 200 or _dice(cuerpo, "not found"):
+        return True
+    codigo, cuerpo = await _mandar("editMessageText", {"chat_id": config.telegram_chat, "message_id": mensaje,
+                                                       "text": ACCESO_RETIRADO, "disable_web_page_preview": True})
+    return codigo == 200 or _dice(cuerpo, "not modified") or _dice(cuerpo, "not found")
+
+
+async def anclar_acceso() -> bool:
+    """Deja el mensaje anclado del grupo como dice `TELEGRAM_MINI_APP`. Declarada: lo publica en el General y lo ancla
+    sin notificar, UNA vez; en cada arranque solo comprueba que siga ahí y con el texto de hoy (un `editMessageText`: si
+    nada cambió Telegram responde «not modified» y no pasa nada), y lo vuelve a publicar si alguien lo borró. Si alguien
+    lo DESANCLÓ, así se queda: anclarlo otra vez metería un «fijó un mensaje» en el grupo a cada reinicio, y quien lo
+    quitó manda. Sin declarar: si el puente publicó uno, lo retira; si no, no llama a Telegram. Con el bot en pausa no
+    decide nada. Verdadero si quedó como corresponde; nunca lanza ni detiene el arranque."""
+    if not activo() or not config.telegram_chat:
+        return False
+    from rimay.db import SesionRimay
+
+    chat = config.telegram_chat
+    app = config.telegram_mini_app.strip()
+    async with SesionRimay() as sesion:
+        mensaje = await _leer_acceso(sesion)
+        if not app:
+            if mensaje is None:
+                return True
+            if not await _retirar_acceso(mensaje):
+                return False
+            await _guardar_acceso(sesion, None)
+            log.info("Telegram: se retiró del grupo el mensaje anclado de Qillqa (ya no hay Mini App declarada).")
+            return True
+        enlace = enlace_de_la_mini_app(await _nombre_del_bot(), app)
+        if not enlace:
+            return False
+        texto = texto_del_acceso(enlace)
+        if mensaje is not None:
+            codigo, cuerpo = await _mandar("editMessageText", {"chat_id": chat, "message_id": mensaje, "text": texto,
+                                                               "parse_mode": "HTML", "disable_web_page_preview": False})
+            if codigo == 200 or _dice(cuerpo, "not modified"):
+                return True
+            if not _dice(cuerpo, "not found"):   # la pausa, la red o un permiso: no se publica otro encima
+                log.warning("Telegram no dejó revisar el mensaje anclado de Qillqa (%s): %s", codigo,
+                            cuerpo.get("description") or "sin detalle")
+                return False
+        codigo, cuerpo = await _enviar_detalle(texto, html=True, tema=None, vista_previa=True)
+        nuevo = (cuerpo.get("result") or {}).get("message_id") if codigo == 200 else None
+        if not nuevo:
+            return False
+        await _guardar_acceso(sesion, nuevo)   # antes de anclar: si el anclado falla, no se publica otro en el siguiente arranque
+        codigo, cuerpo = await _mandar("pinChatMessage", {"chat_id": chat, "message_id": nuevo, "disable_notification": True})
+        if codigo != 200:
+            log.warning("Telegram publicó el acceso a Qillqa pero no lo ancló (%s): %s. Puede anclarlo a mano quien administra.",
+                        codigo, cuerpo.get("description") or "sin detalle")
+            return False
+        log.info("Telegram: el grupo tiene anclado el mensaje que abre Qillqa.")
+        return True
+
+
 async def _usuario_por_nombre(usuario: str) -> int | None:
     from tiqsi.modulo import opcional
 
@@ -1205,11 +1348,40 @@ def texto_plano(texto: str) -> str:
     return _CURSIVA.sub(r"\1\2", _NEGRITA.sub(r"\1", texto or ""))
 
 
+# El `startapp` de un enlace directo de Telegram solo admite letras, cifras, «_» y «-», hasta 64 caracteres, así que
+# la entidad viaja con «_» donde lleva «:» («entrada:32» → «entrada_32»); del otro lado lo deshace
+# `servicios/mini_app.py` de Qillqa. Lo que no quepa en esa forma se abre en la web, como siempre.
+_LARGO_STARTAPP = 64
+
+
+def startapp_de(entidad: str) -> str:
+    """La entidad en la forma que admite un enlace directo de Telegram, o '' si no cabe en ella (pura)."""
+    valor = (entidad or "").replace(":", "_")
+    if not valor or len(valor) > _LARGO_STARTAPP or not valor.replace("_", "").replace("-", "").isalnum():
+        return ""
+    return valor
+
+
+def enlace_de_entidad(entidad: str, base: str, bot: str = "", app: str = "") -> str | None:
+    """Con qué dirección se abre una entidad de Qillqa desde Telegram (pura).
+
+    Con la MINI APP declarada (el nombre del bot y el nombre corto de la app en @BotFather, 2026-12-09), el enlace
+    directo `t.me/<bot>/<app>?startapp=…`: Qillqa se abre DENTRO de Telegram y ya identificado, sin salir al
+    navegador ni pedir contraseña. Sin ella, o cuando la entidad no cabe en un `startapp`, la web de siempre
+    (`<base>/ir?a=…`). Sigue siendo un ENLACE en el texto del mensaje: no se añaden botones (2026-11-10 y 2026-12-07).
+    """
+    destino = startapp_de(entidad)
+    if bot and app and destino:
+        return f"https://t.me/{bot}/{app}?startapp={destino}"
+    return f"{base}/ir?a={quote(str(entidad), safe=':')}" if entidad else None
+
+
 def _url_de(accion: dict, entidad: str, base: str) -> str | None:
     if str(accion.get("ruta") or "").startswith("/"):
         return base + str(accion["ruta"])
     destino = accion.get("entidad") or entidad
-    return f"{base}/ir?a={quote(str(destino), safe=':')}" if destino else None
+    # Una ruta suelta (`/documentos/12`) no cabe en un `startapp`: esas siguen abriendo la web.
+    return enlace_de_entidad(str(destino), base, nombre_del_bot(), config.telegram_mini_app) if destino else None
 
 
 # Sin botones en los avisos del grupo (2026-11-10, Edison: «los botones de Abrir y Copiar también hay que desactivar»):
@@ -1859,7 +2031,9 @@ def cuerpo_aviso(canal, texto: str, tarjeta: dict | None, con_tema: bool) -> str
 
 
 async def guardar_copia(mensaje_id: int, copia: dict) -> None:
-    """Anota en el mensaje de Qillqa dónde quedó su copia en Telegram (para borrarla o editarla después)."""
+    """Anota en el mensaje de Qillqa dónde quedó su copia en Telegram (para borrarla o editarla después). Desde el
+    2026-12-07 sella además CUÁNDO salió (`enviado_en`, solo la primera vez: editarla o reemplazar sus archivos vuelve a
+    pasar por aquí y la fecha de salida no cambia); el indicador de Qillqa la muestra en la ficha del registro."""
     if not copia.get("id"):
         return
     from sqlalchemy import update
@@ -1868,8 +2042,28 @@ async def guardar_copia(mensaje_id: int, copia: dict) -> None:
     from rimay.modelos import Mensaje
 
     async with SesionRimay() as sesion:
-        await sesion.execute(update(Mensaje).where(Mensaje.id == mensaje_id).values(telegram=copia))
+        await sesion.execute(update(Mensaje).where(Mensaje.id == mensaje_id).values(telegram=con_salida(copia)))
         await sesion.commit()
+
+
+async def _sacar_del_grupo(copia: dict, linea: str) -> tuple[bool, bool, str]:
+    """Saca del grupo una copia de un aviso del SISTEMA: borra primero sus archivos y después el mensaje; lo que Telegram
+    ya no deja borrar (pasadas 48 horas y el bot sin ser administrador del grupo) queda reducido a `linea`, sin botones.
+    → (si el mensaje se borró, si quedó reducido a `linea`, lo que dijo Telegram cuando no se pudo ni lo uno ni lo otro).
+    Lo comparten `retirar_copias` (la limpieza del sistema sobre sus propios avisos) y `quitar_copia` (la orden puntual
+    de una persona desde la ficha, 2026-12-07); la copia de una PERSONA tiene su propio camino
+    (`borrar_copia_persona`), que borra el mensaje antes que sus archivos. No toma el candado de envío: lo toma quien llama."""
+    for adjunto in copia.get("adjuntos") or []:   # los archivos que subieron con el aviso, primero
+        await _mandar("deleteMessage", {"chat_id": config.telegram_chat, "message_id": adjunto})
+    codigo, cuerpo = await _mandar("deleteMessage", {"chat_id": config.telegram_chat, "message_id": copia["id"]})
+    if codigo == 200:
+        return True, False, ""
+    campo, metodo = ("caption", "editMessageCaption") if copia.get("leyenda") else ("text", "editMessageText")
+    editado, respuesta = await _mandar(metodo, {"chat_id": config.telegram_chat, "message_id": copia["id"], campo: linea,
+                                                "reply_markup": json.dumps({"inline_keyboard": []})})
+    if editado == 200:
+        return False, True, ""
+    return False, False, str(respuesta.get("description") or cuerpo.get("description") or "")
 
 
 async def retirar_copias(copias: list[dict], destino: str = "") -> int:
@@ -1882,18 +2076,90 @@ async def retirar_copias(copias: list[dict], destino: str = "") -> int:
         for c in copias:
             if str(c.get("chat")) != str(config.telegram_chat) or not c.get("id"):
                 continue
-            for adjunto in c.get("adjuntos") or []:   # los archivos que subieron con el aviso, primero
-                await _mandar("deleteMessage", {"chat_id": config.telegram_chat, "message_id": adjunto})
-            codigo, _ = await _mandar("deleteMessage", {"chat_id": config.telegram_chat, "message_id": c["id"]})
-            if codigo == 200:
-                borradas += 1
-            else:
-                linea = f"↪️ Pasó a «{destino}»." if destino else "↪️ Ya no está vigente."
-                campo, metodo = ("caption", "editMessageCaption") if c.get("leyenda") else ("text", "editMessageText")
-                await _mandar(metodo, {"chat_id": config.telegram_chat, "message_id": c["id"], campo: linea,
-                                       "reply_markup": json.dumps({"inline_keyboard": []})})
+            borrada, _, _ = await _sacar_del_grupo(c, f"↪️ Pasó a «{destino}»." if destino else "↪️ Ya no está vigente.")
+            borradas += int(borrada)
             await asyncio.sleep(0.4)
     return borradas
+
+
+# --- quitar del grupo la copia de UN aviso, desde la ficha del registro (2026-12-07) -------------------------------
+# El 2026-12-07 una secretaria quiso borrar un aviso del bot desde Telegram Desktop y marcó «Delete all from Qillqa»: se
+# fueron todas las copias del bot, de todos los temas. Decisión de Edison: lo que Qillqa manda a Telegram se gobierna
+# desde Qillqa, no desde el cliente de Telegram. `quitar_copia` es esa orden puntual —una persona, un mensaje— y por eso
+# NO depende de «Borrar también en Telegram» (`control_bot.borra_en_telegram`, apagado en producción), que gobierna la
+# sincronización automática de lo que una persona borra en el chat. El aviso sigue vivo en Qillqa: solo deja de verse allá.
+
+LINEA_COPIA_QUITADA = "🚫 Copia retirada desde Qillqa. El aviso sigue ahí."
+
+
+def con_salida(copia: dict, ahora: datetime | None = None) -> dict:
+    """La copia con la fecha en que salió al grupo, si aún no la tenía (puro): lo ya sellado no se vuelve a sellar."""
+    c = dict(copia or {})
+    if not c.get("enviado_en"):
+        c["enviado_en"] = (ahora or datetime.now(timezone.utc)).isoformat()
+    return c
+
+
+def con_quitado(copia: dict, ahora: datetime | None = None) -> dict:
+    """La copia anotada como quitada del grupo, SIN perder nada de lo demás (puro). El indicador necesita distinguir
+    «nunca salió» (sin `id`) de «salió y se quitó» (con `id` y `quitado_en`): por eso no se vacía la anotación."""
+    return {**dict(copia or {}), "quitado_en": (ahora or datetime.now(timezone.utc)).isoformat()}
+
+
+def motivo_para_quitar(mensaje, copia: dict) -> str:
+    """Por qué NO se puede quitar la copia de `mensaje` (una frase en español para la persona), o "" si se puede (puro).
+    `mensaje` es la fila del chat (o None si no existe); `copia`, su anotación de Telegram."""
+    if mensaje is None:
+        return "El mensaje no existe."
+    if getattr(mensaje, "autor_id", None) is not None:
+        return "Este mensaje lo escribió una persona: solo se quitan las copias de los avisos del sistema."
+    if getattr(mensaje, "eliminado_en", None) is not None:
+        return "El aviso ya se retiró en Qillqa: su copia sale del grupo con él."
+    if not (copia or {}).get("id"):
+        return "El aviso no salió al grupo de Telegram: no hay copia que quitar."
+    if (copia or {}).get("quitado_en"):
+        return "La copia ya se había quitado del grupo."
+    if str((copia or {}).get("chat")) != str(config.telegram_chat or ""):
+        return "La copia está en otro grupo de Telegram, no en el de la entidad."
+    return ""
+
+
+async def quitar_copia(mensaje_id: int) -> dict:
+    """Quita del grupo de Telegram la copia del aviso `mensaje_id` SIN tocarlo en Qillqa (el aviso sigue vivo en el chat;
+    solo desaparece del grupo) → {quitado, motivo}. `quitado` es verdadero cuando la copia dejó de ser un aviso allá:
+    borrada, o reducida a una línea sobria si Telegram ya no deja borrarla. `motivo` cuenta en una frase qué pasó. La
+    copia queda anotada con `quitado_en` (2026-12-07)."""
+    from sqlalchemy import update
+
+    from rimay import control_bot
+    from rimay.db import SesionRimay
+    from rimay.modelos import Mensaje
+
+    if not activo():
+        return {"quitado": False, "motivo": "El puente con Telegram está apagado: no hay a qué grupo pedirlo."}
+    await control_bot.leer()   # el ajuste vigente, como lo lee cada llamada al Bot API (`_mandar`)
+    if control_bot.callado():
+        # En pausa el bot no escribe en el grupo: borrar sí lo dejaría Telegram, pero la línea de respaldo no saldría y
+        # la copia quedaría a medias. La orden espera a que se le quite la pausa.
+        return {"quitado": False, "motivo": "El bot está en pausa: la copia sigue en el grupo. Quítele la pausa y repita."
+                if control_bot.pausado() else "La sincronización con Telegram está en «ninguno»: la copia sigue en el grupo."}
+    async with SesionRimay() as sesion:
+        m = await sesion.get(Mensaje, int(mensaje_id))
+        copia = dict((m.telegram or {}) if m is not None else {})
+        motivo = motivo_para_quitar(m, copia)
+        if motivo:
+            return {"quitado": False, "motivo": motivo}
+        async with _CANDADO_ENVIO:
+            borrada, reducida, dijo = await _sacar_del_grupo(copia, LINEA_COPIA_QUITADA)
+        if not borrada and not reducida:
+            # Telegram no la borró NI aceptó dejar la línea (el bot ya no está en el grupo, el grupo cambió): la copia
+            # sigue como estaba y no se anota nada, para que la orden se pueda repetir tal cual.
+            return {"quitado": False, "motivo": f"Telegram rechazó quitar la copia ({dijo}): el aviso sigue en el grupo."}
+        await sesion.execute(update(Mensaje).where(Mensaje.id == m.id).values(telegram=con_quitado(copia)))
+        await sesion.commit()
+    log.info("copia de Telegram quitada desde Qillqa: mensaje %s%s", mensaje_id, "" if borrada else " (reducida a una línea)")
+    return {"quitado": True, "motivo": "La copia salió del grupo; el aviso sigue en Qillqa." if borrada else
+            "Telegram ya no deja borrar un mensaje de más de 48 horas: la copia quedó reducida a una línea en el grupo."}
 
 
 async def editar_copia(canal, texto: str, entidad: str, acciones: list[dict], tarjeta: dict, mensaje_id: int, copia: dict,
@@ -2621,6 +2887,11 @@ async def bucle(espera: int = 20) -> None:
     await asyncio.sleep(15)
     log.info("Puente de Telegram activo (entrada solo a pedido: /registrar → Recibidos, /mediateca → Mediateca).")
     await registrar_ordenes()
+    await poner_boton_de_menu()
+    try:
+        await anclar_acceso()
+    except Exception:  # noqa: BLE001 — la entrada anclada no detiene el puente
+        log.exception("Telegram: no se pudo poner al día el mensaje anclado de Qillqa")
     try:
         tocados = await sincronizar_temas()
         if tocados:

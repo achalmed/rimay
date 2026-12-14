@@ -66,7 +66,7 @@ import NotificationsOffOutlinedIcon from '@mui/icons-material/NotificationsOffOu
 import PersonAddAltOutlinedIcon from '@mui/icons-material/PersonAddAltOutlined'
 import SendOutlinedIcon from '@mui/icons-material/SendOutlined'
 import VolumeOffOutlinedIcon from '@mui/icons-material/VolumeOffOutlined'
-import { Desplazable, api, ErrorApi, esSinServidor, PALETA, confirmar, pedirTexto } from '@qillqa/tiqsi'
+import { Desplazable, PestanaPanel, modo, api, ErrorApi, esSinServidor, PALETA, confirmar, pedirTexto, sinMovimiento, usePanelRecogido } from '@qillqa/tiqsi'
 import { encolarMensaje, rutaVinculo, abrirTarjeta, cerrarAvisosDe } from './apoyo'
 import EnEspera from './EnEspera'
 import AvatarCanal from './AvatarCanal'
@@ -78,8 +78,9 @@ import { categoriaDe, estadoEntrega, fusionarLecturas, ORDEN_CATEGORIAS, OTROS_T
 import { sonarEnvio } from './sonidos'
 import CajaMensaje, { type Envio, type Subida } from './CajaMensaje'
 import HerramientasChat, { type Herramienta } from './HerramientasChat'
+import PanelConversacion, { ANCHO_PANEL } from './PanelConversacion'
 import {
-  agruparPorDia, colorDePersona, esAccionOperacion, esAccionOrden, fusionar, fusionarReacciones, marcarConsecutivos, nombreEntidad, otroDelDirecto,
+  agruparPorDia, esAccionOperacion, esAccionOrden, fusionar, fusionarReacciones, letraDePersona, marcarConsecutivos, nombreEntidad, otroDelDirecto,
   pistaDeCaja, plural,
   type Accion, type Canal, type Encuesta, type Mensaje, type Miembro, type PersonaEquipo, type Reaccion,
 } from './mensajes'
@@ -104,6 +105,9 @@ interface Props {
   alSalir?: () => void
   /** El hilo está abierto al lado: esta caja cede la acción rellena (`CajaMensaje.secundaria`). */
   secundaria?: boolean
+  /** Hay sitio para el panel de la conversación al costado (pantalla ancha y sin hilo abierto); recogido o no, lo
+   *  recuerda el equipo. */
+  conPanel?: boolean
 }
 
 const LIMITE = 50
@@ -126,7 +130,7 @@ const SILENCIOS: { horas: number; texto: string }[] = [
   { horas: 168, texto: '1 semana' },
 ]
 
-export default function Conversacion({ canal, padre, equipo, miId, esAdmin, destacado, alAbrirHilo, alVolver, alCambiar, alSalir, secundaria = false }: Props) {
+export default function Conversacion({ canal, padre, equipo, miId, esAdmin, destacado, alAbrirHilo, alVolver, alCambiar, alSalir, secundaria = false, conPanel = false }: Props) {
   const navegar = useNavigate()
   const [mensajes, setMensajes] = useState<Mensaje[] | null>(null)
   const [hayMas, setHayMas] = useState(false)
@@ -150,6 +154,10 @@ export default function Conversacion({ canal, padre, equipo, miId, esAdmin, dest
   const claveTareas = useRef<string | null>(null)
   const atenderPedido = useCallback(() => setPedido(null), [])
   const lista = useRef<HTMLDivElement | null>(null)
+  const [panelOculto, alternarPanel] = usePanelRecogido('rimay_chat_panel')
+  const hayPanel = conPanel && !padre
+  // Lo que ya estaba al abrir no se anima; lo que llega después entra suave (`Burbuja.nuevo`).
+  const umbralNuevo = useRef<number | null>(null)
   const pegadoAbajo = useRef(true)
   const ajuste = useRef<number | null>(null)
   const ultimoLeido = useRef(0)
@@ -166,6 +174,7 @@ export default function Conversacion({ canal, padre, equipo, miId, esAdmin, dest
   const cargar = useCallback(async () => {
     const r = await api<{ mensajes: Mensaje[]; hay_mas: boolean }>(`${base}?limite=${LIMITE}${enHilo}`)
     pegadoAbajo.current = true
+    umbralNuevo.current = r.mensajes.length ? r.mensajes[r.mensajes.length - 1].id : 0
     setMensajes(r.mensajes)
     setHayMas(r.hay_mas)
   }, [base, enHilo])
@@ -305,6 +314,16 @@ export default function Conversacion({ canal, padre, equipo, miId, esAdmin, dest
     // Solo cuando cambia el mensaje pedido o termina la primera carga.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [destacado, mensajes === null])
+
+  /** Desde el panel: la conversación va hasta ese mensaje y lo resalta un momento. */
+  const irAMensaje = (id: number) => {
+    const nodo = document.getElementById(`mensaje-${id}`)
+    if (!nodo) return
+    pegadoAbajo.current = false
+    nodo.scrollIntoView({ block: 'center', behavior: sinMovimiento() ? 'auto' : 'smooth' })
+    setResaltado(id)
+    window.setTimeout(() => setResaltado((r) => (r === id ? null : r)), 3500)
+  }
 
   useEffect(() => {
     if (padre || !mensajes?.length) return
@@ -596,10 +615,12 @@ export default function Conversacion({ canal, padre, equipo, miId, esAdmin, dest
   const silenciado = Boolean(silenciadoHasta && new Date(silenciadoHasta).getTime() > Date.now())
 
   const contacto = !padre && canal.clase === 'directo' ? otroDelDirecto(canal.clave, miId) : null
+  // Los botones de la cabecera: redondos y con su borde fino, como los del mosaico.
+  const redondo = { width: 36, height: 36, borderRadius: '50%', border: '1px solid', borderColor: 'divider', flexShrink: 0, '@media (pointer: coarse)': { width: 44, height: 44 } } as const
   const cabecera = (
-    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, px: { xs: 0.5, sm: 1.5 }, py: 0.6, borderBottom: '1px solid', borderColor: 'divider', bgcolor: 'background.paper', minHeight: 54, flexShrink: 0, position: 'sticky', top: 0, zIndex: 2 }}>
+    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, px: { xs: 1, sm: 1.5, md: 2 }, py: 0.75, borderBottom: '1px solid', borderColor: 'divider', bgcolor: 'background.paper', minHeight: { xs: 56, md: 60 }, flexShrink: 0, position: 'sticky', top: 0, zIndex: 2 }}>
       {alVolver && (
-        <IconButton size="small" onClick={alVolver} aria-label={padre ? 'Cerrar el hilo' : 'Volver a la lista'}>{padre ? <CloseIcon /> : <ArrowBackIcon />}</IconButton>
+        <IconButton size="small" onClick={alVolver} aria-label={padre ? 'Cerrar el hilo' : 'Volver a la lista'} title={padre ? 'Cerrar el hilo' : 'Volver a la lista'} sx={redondo}>{padre ? <CloseIcon /> : <ArrowBackIcon />}</IconButton>
       )}
       {/* En un directo, la foto y el nombre abren la tarjeta de contacto (2026-10-12). */}
       {!padre && <Box onClick={contacto ? () => abrirTarjeta(contacto) : undefined} sx={{ display: 'flex', cursor: contacto ? 'pointer' : undefined }}><AvatarCanal canal={canal} miId={miId} /></Box>}
@@ -613,10 +634,11 @@ export default function Conversacion({ canal, padre, equipo, miId, esAdmin, dest
       {!padre && canal.entidad && (
         <Chip size="small" variant="outlined" icon={<LinkIcon sx={{ fontSize: '15px !important' }} />} label={nombreEntidad(canal.entidad, canal.entidad_etiqueta)} onClick={rutaEntidad ? () => navegar(rutaEntidad) : undefined} sx={{ display: { xs: 'none', sm: 'inline-flex' }, maxWidth: 220 }} />
       )}
+      {hayPanel && panelOculto && <PestanaPanel lado="derecha" flotante={false} alPulsar={alternarPanel} rotulo="Mostrar el panel de la conversación" />}
       {!padre && (
         <>
           <Tooltip title="Más">
-            <IconButton size="small" aria-label="Más opciones" onClick={(e) => setAncla(e.currentTarget)}><MoreVertIcon /></IconButton>
+            <IconButton size="small" aria-label="Más opciones" onClick={(e) => setAncla(e.currentTarget)} sx={redondo}><MoreVertIcon /></IconButton>
           </Tooltip>
           <Menu anchorEl={ancla} open={Boolean(ancla)} onClose={() => setAncla(null)}>
             {canal.clase !== 'directo' && (
@@ -687,11 +709,12 @@ export default function Conversacion({ canal, padre, equipo, miId, esAdmin, dest
   const listaVacia = mensajes !== null && mensajes.length === 0
 
   return (
-    <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, bgcolor: PALETA.fondo }}>
+    <Box sx={{ display: 'flex', height: '100%', minHeight: 0 }}>
+    <Box sx={{ display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0, height: '100%', minHeight: 0, bgcolor: PALETA.fondo }}>
       {cabecera}
       {padre && (
         <Box sx={{ px: 2, py: 1, borderBottom: '1px solid', borderColor: 'divider', bgcolor: 'background.paper', flexShrink: 0 }}>
-          <Typography variant="caption" sx={{ fontWeight: 700, color: padre.autor_id === null ? PALETA.textoTenue : colorDePersona(padre.autor_id) }}>{padre.autor}</Typography>
+          <Typography variant="caption" sx={{ fontWeight: 700, color: padre.autor_id === null ? PALETA.textoTenue : letraDePersona(padre.autor_id, modo() === 'oscuro') }}>{padre.autor}</Typography>
           <Typography variant="body2" sx={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', display: '-webkit-box', WebkitLineClamp: 4, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{padre.eliminado ? 'Mensaje eliminado' : padre.texto || (padre.archivos[0]?.nombre ?? '')}</Typography>
         </Box>
       )}
@@ -713,8 +736,8 @@ export default function Conversacion({ canal, padre, equipo, miId, esAdmin, dest
           return (
             <Box key={b.dia}>
               {/* El día queda arriba mientras se recorren sus mensajes (2026-10-13), como en Telegram. */}
-              <Box sx={{ display: 'flex', justifyContent: 'center', py: 0.75, position: 'sticky', top: 0, zIndex: 1, pointerEvents: 'none' }}>
-                <Typography variant="caption" sx={{ px: 1.25, py: 0.3, borderRadius: 999, bgcolor: PALETA.barra, backdropFilter: 'blur(4px)', color: PALETA.textoTenue, fontWeight: 600, fontSize: 12, boxShadow: '0 1px 2px rgba(36,31,28,.08)', textTransform: 'capitalize' }}>{b.etiqueta}</Typography>
+              <Box role="separator" aria-label={b.etiqueta} sx={{ display: 'flex', justifyContent: 'center', pt: 1.5, pb: 1, position: 'sticky', top: 0, zIndex: 1, pointerEvents: 'none' }}>
+                <Typography variant="caption" sx={{ px: 1.5, py: 0.4, borderRadius: 999, bgcolor: PALETA.barra, backdropFilter: 'blur(6px)', border: '1px solid', borderColor: 'divider', color: 'text.secondary', fontWeight: 600, fontSize: 12, lineHeight: 1.3, '&::first-letter': { textTransform: 'uppercase' } }}>{b.etiqueta}</Typography>
               </Box>
               {b.mensajes.map((m, i) =>
                 editando?.id === m.id ? (
@@ -759,6 +782,7 @@ export default function Conversacion({ canal, padre, equipo, miId, esAdmin, dest
                     entrega={m.autor_id !== null && m.autor_id === miId ? estadoEntrega(m.id, lecturas, miId) : undefined}
                     alInfo={infoEstable}
                     seguidaSistema={i > 0 && b.mensajes[i - 1].autor_id === null}
+                    nuevo={umbralNuevo.current !== null && m.id > umbralNuevo.current}
                   />
                 ),
               )}
@@ -796,6 +820,7 @@ export default function Conversacion({ canal, padre, equipo, miId, esAdmin, dest
           placeholder={pistaDeCaja(canal, Boolean(padre), Boolean(respondiendo))}
           autoFoco={Boolean(padre) || Boolean(respondiendo)}
           secundaria={secundaria}
+          rapidas={canal.clave !== 'consultas' && !(canal.clase === 'directo' && otroDelDirecto(canal.clave, miId) === miId)}
         />
         </>
       )}
@@ -843,6 +868,13 @@ export default function Conversacion({ canal, padre, equipo, miId, esAdmin, dest
       <DialogoLecturas m={info} lecturas={lecturas} miId={miId} equipo={equipo} alCerrar={() => setInfo(null)} />
 
       <DialogoAnadir abierto={anadir} equipo={equipo.filter((p) => !miembros.some((m) => m.usuario_id === p.id))} alCerrar={() => setAnadir(false)} alAnadir={(ids) => void anadirPersonas(ids)} />
+    </Box>
+    {hayPanel && !panelOculto && (
+      <Box sx={{ width: ANCHO_PANEL, flexShrink: 0, minHeight: 0, borderLeft: '1px solid', borderColor: 'divider' }}>
+        <PanelConversacion canal={canal} miembros={miembros} equipo={equipo} miId={miId} mensajes={mensajes} alIrAMensaje={irAMensaje}
+          alRecoger={alternarPanel} alAnadir={puedeAnadir ? () => setAnadir(true) : undefined} />
+      </Box>
+    )}
     </Box>
   )
 }

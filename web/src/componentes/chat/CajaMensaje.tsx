@@ -48,6 +48,7 @@ import type { Herramienta } from './HerramientasChat'
 import MenuMas, { type OpcionMas } from './MenuMas'
 import { avisoPegado, duracionLegible, esImagenAnotable, filtrarEquipo, imagenesDeTransferencia, insertarMencion, mencionEnCurso, nombreEntidad, type PersonaEquipo } from './mensajes'
 import EditorImagen from './EditorImagen'
+import { DialogoRapidas, FilaRapidas, useRapidas } from './RespuestasRapidas'
 import EditOutlinedIcon from '@mui/icons-material/EditOutlined'
 import CloseIcon from '@mui/icons-material/Close'
 
@@ -82,7 +83,15 @@ interface Props {
   /** Con el hilo abierto al lado, la caja de la conversación cede el relleno a la del hilo (una acción rellena por
    *  pantalla, 2026-11-14): su botón redondo va delineado. */
   secundaria?: boolean
+  /** Las respuestas rápidas sobre el cuadro (2026-12-13); sin ellas donde no vienen al caso (las órdenes al bot, «Mis notas»). */
+  rapidas?: boolean
 }
+
+/** Una tecla dibujada, para la pista de envío. */
+const TECLA = {
+  display: 'inline-block', px: 0.6, mx: 0.25, minWidth: 18, textAlign: 'center', border: '1px solid', borderColor: PALETA.borde, borderBottomWidth: 2, borderRadius: 1,
+  bgcolor: 'background.paper', fontFamily: 'inherit', fontSize: 11, lineHeight: '16px', color: 'text.secondary',
+} as const
 
 const BOTON_REDONDO = {
   mb: 0.25, width: 42, height: 42, bgcolor: 'primary.main', color: 'primary.contrastText', '&:hover': { bgcolor: 'primary.dark' },
@@ -103,7 +112,7 @@ const BOTON_MINIATURA = {
 /** Que pulsar el botón no le quite el foco al campo: el teclado del celular se queda abierto. */
 const sinQuitarFoco = (e: React.SyntheticEvent) => e.preventDefault()
 
-export default function CajaMensaje({ equipo, alEnviar, alSubir, alHerramienta, subida, alEscribir, alEnfocar, placeholder = 'Escriba un mensaje', autoFoco, secundaria = false }: Props) {
+export default function CajaMensaje({ equipo, alEnviar, alSubir, alHerramienta, subida, alEscribir, alEnfocar, placeholder = 'Escriba un mensaje', autoFoco, secundaria = false, rapidas = false }: Props) {
   const redondo = secundaria ? BOTON_REDONDO_DELINEADO : BOTON_REDONDO
   const [texto, setTexto] = useState('')
   const [adjuntos, setAdjuntos] = useState<Referencia[]>([])
@@ -122,6 +131,8 @@ export default function CajaMensaje({ equipo, alEnviar, alSubir, alHerramienta, 
   const [pendientes, setPendientes] = useState<{ archivo: File; url: string }[]>([])
   const [editando, setEditando] = useState<number | null>(null)
   const grabadora = useGrabadora()
+  const [frases, ponerFrases] = useRapidas()
+  const [editarFrases, setEditarFrases] = useState(false)
   const botonMas = useRef<HTMLButtonElement | null>(null)
   const campo = useRef<HTMLTextAreaElement | null>(null)
   const caja = useRef<HTMLDivElement | null>(null)
@@ -159,6 +170,19 @@ export default function CajaMensaje({ equipo, alEnviar, alSubir, alHerramienta, 
     requestAnimationFrame(() => {
       el?.focus()
       el?.setSelectionRange(r.cursor, r.cursor)
+    })
+  }
+
+  /** La frase va al cuadro, con el cursor al final, para completarla o enviarla; no se envía sola. */
+  const ponerFrase = (frase: string) => {
+    setTexto(frase)
+    setError('')
+    setNota('')
+    setMencion(null)
+    requestAnimationFrame(() => {
+      const el = campo.current
+      el?.focus()
+      el?.setSelectionRange(frase.length, frase.length)
     })
   }
 
@@ -288,6 +312,7 @@ export default function CajaMensaje({ equipo, alEnviar, alSubir, alHerramienta, 
     else if (o === 'prompt') void pegarPrompt()
     else if (o === 'enlazar') setDialogo('adjuntar')
     else if (o === 'vincular') setDialogo('vincular')
+    else if (o === 'rapidas') setEditarFrases(true)
     else if (alHerramienta && botonMas.current) alHerramienta(o, botonMas.current)
   }
 
@@ -333,8 +358,10 @@ export default function CajaMensaje({ equipo, alEnviar, alSubir, alHerramienta, 
     if (conMicrofono && !vacia) v.add('voz') // con la caja vacía, el micrófono ya está a la vista
     if (alHerramienta) v.add('encuesta')
     if (alHerramienta && hayPieza('tareas.DialogoTarea')) ['tarea', 'agenda'].forEach((x) => v.add(x as OpcionMas))
+    if (rapidas) v.add('rapidas')
     return v
-  }, [alSubir, conMicrofono, vacia, alHerramienta])
+  }, [alSubir, conMicrofono, vacia, alHerramienta, rapidas])
+  const conFrases = rapidas && frases.visible && frases.lista.length > 0 && vacia && !enviando && !subiendo
 
   return (
     <Box ref={caja} onDragOver={(e) => { if (alSubir && e.dataTransfer?.types.includes('Files')) e.preventDefault() }} onDrop={alSoltar} sx={{ bgcolor: 'background.paper', borderTop: '1px solid', borderColor: 'divider', px: { xs: 0.75, sm: 1.5 }, pt: 0.75, pb: { xs: 'max(6px, env(safe-area-inset-bottom))', sm: 1 }, flexShrink: 0 }}>
@@ -378,6 +405,7 @@ export default function CajaMensaje({ equipo, alEnviar, alSubir, alHerramienta, 
           ))}
         </Box>
       )}
+      {conFrases && !grabando && <FilaRapidas lista={frases.lista} alElegir={ponerFrase} alEditar={() => setEditarFrases(true)} />}
       {grabando ? (
         <Box sx={{ display: 'flex', alignItems: 'center', gap: { xs: 0.5, sm: 1 }, minHeight: 46 }}>
           <Tooltip title="Descartar">
@@ -424,7 +452,15 @@ export default function CajaMensaje({ equipo, alEnviar, alSubir, alHerramienta, 
           onFocus={alEnfocar}
           onClick={(e) => revisarMencion(texto, (e.target as HTMLTextAreaElement).selectionStart ?? texto.length)}
           inputProps={{ 'aria-label': 'Mensaje', maxLength: 8000, enterKeyHint: tactil ? 'enter' : 'send' }}
-          sx={{ '& textarea': { fontSize: { xs: 16, md: 14 }, lineHeight: 1.45 }, '& .MuiOutlinedInput-root': { py: 0.9, px: 1.75, borderRadius: 3, bgcolor: PALETA.fondo, '& fieldset': { borderColor: 'transparent' }, '&:hover fieldset': { borderColor: PALETA.borde }, '&.Mui-focused fieldset': { borderWidth: 1 } } }}
+          sx={{ '& textarea': { fontSize: { xs: 16, md: 14 }, lineHeight: 1.45 }, // La pista no parte el cuadro en dos renglones en el celular: se corta con puntos.
+            '& textarea::placeholder': { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }, '& .MuiOutlinedInput-root': {
+            py: 0.9, px: 1.75, borderRadius: 3, bgcolor: PALETA.fondo, transition: 'background-color 150ms, box-shadow 150ms',
+            '& fieldset': { borderColor: 'transparent', transition: 'border-color 150ms' }, '&:hover fieldset': { borderColor: PALETA.borde },
+            // El foco se ve: el cuadro pasa a superficie, con el borde en tinta y un halo tenue.
+            '&.Mui-focused': { bgcolor: 'background.paper', boxShadow: `0 0 0 3px ${PALETA.veloMedio}` },
+            '&.Mui-focused fieldset': { borderWidth: 1, borderColor: 'primary.main' },
+            '@media (prefers-reduced-motion: reduce)': { transition: 'none', '& fieldset': { transition: 'none' } },
+          } }}
         />
         {conMicrofono && vacia && !enviando ? (
           <Tooltip title="Grabar una nota de voz">
@@ -448,12 +484,16 @@ export default function CajaMensaje({ equipo, alEnviar, alSubir, alHerramienta, 
       ) : nota ? (
         <Typography variant="caption" sx={{ display: 'block', mt: 0.5, px: 0.5, color: PALETA.textoTenue }}>{nota}</Typography>
       ) : (
-        <Typography variant="caption" color="text.secondary" sx={{ display: { xs: 'none', md: tactil ? 'none' : 'block' }, mt: 0.5, pl: 0.5 }}>Enter envía · Shift+Enter salta de línea · @ menciona · Ctrl+V pega una imagen</Typography>
+        // La pista de envío: solo con teclado físico y pantalla ancha; en el celular se envía con el botón.
+        <Typography variant="caption" component="div" aria-hidden sx={{ display: { xs: 'none', md: tactil ? 'none' : 'block' }, mt: 0.75, pl: 5.5, fontSize: 12, color: PALETA.textoTenue, userSelect: 'none' }}>
+          <Box component="kbd" sx={{ ...TECLA, ml: 0 }}>Intro</Box> envía ·<Box component="kbd" sx={TECLA}>Mayús</Box>+<Box component="kbd" sx={TECLA}>Intro</Box>, salto de línea
+        </Typography>
       )}
 
       <input ref={selector} type="file" multiple hidden onChange={(e) => { void subir(e.target.files); e.target.value = '' }} />
       <input ref={camara} type="file" accept="image/*" capture="environment" hidden onChange={(e) => { void subir(e.target.files); e.target.value = '' }} />
 
+      <DialogoRapidas abierto={editarFrases} estado={frases} alCerrar={() => setEditarFrases(false)} alGuardar={(r) => { ponerFrases(r); setEditarFrases(false) }} />
       <MenuMas ancla={menuMas} alCerrar={() => setMenuMas(null)} alElegir={elegirMas} visibles={visibles} />
       <EditorImagen
         archivo={editando !== null ? pendientes[editando]?.archivo ?? null : null}

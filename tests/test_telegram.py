@@ -118,6 +118,11 @@ def test_el_bucle_no_martilla_cuando_telegram_responde_con_error(monkeypatch, ca
         return 0
 
     monkeypatch.setattr(tg, "_leer_offset", offset)
+
+    async def sin_acceso(_s):
+        return None
+
+    monkeypatch.setattr(tg, "_leer_acceso", sin_acceso)   # sin Mini App ni mensaje anclado: el puente no llama a Telegram
     esperas = []
 
     async def dormir(segundos):
@@ -132,8 +137,9 @@ def test_el_bucle_no_martilla_cuando_telegram_responde_con_error(monkeypatch, ca
         except asyncio.CancelledError:
             pass
     assert esperas == [15, tg.ESPERA_TRAS_ERROR, tg.ESPERA_TRAS_ERROR, tg.ESPERA_TRAS_ERROR]
-    # el menú «/» al arrancar, si el grupo tiene temas (para sus nombres), luego la lectura
-    assert vistos == ["setMyCommands", "setMyCommands", "getChat"] + ["getUpdates"] * 3
+    # el menú «/» al arrancar, el botón de menú (sin Mini App solo se mira), si el grupo tiene temas (para sus nombres),
+    # luego la lectura
+    assert vistos == ["setMyCommands", "setMyCommands", "getChatMenuButton", "getChat"] + ["getUpdates"] * 3
     assert caplog.text.count("respondió 409") == 1 and "webhook is active" in caplog.text and TOKEN not in caplog.text
 
 
@@ -264,6 +270,239 @@ def test_reenviar_sube_los_archivos_al_grupo(monkeypatch, tmp_path):
                                           [{"nombre": "oficio.pdf", "archivo": "chat/o.pdf"}]))
     assert ok and [m for m, _ in pedidos] == ["sendDocument"]          # sin texto ni referencias: solo el archivo
     assert b'filename="oficio.pdf"' in pedidos[0][1] and "Ana: oficio.pdf".encode() in pedidos[0][1]
+
+
+def _telegram_de_mentira(monkeypatch, boton_actual: str, acepta: bool = True):
+    """Un Bot API de mentira para el botón de menú → la lista de (método, datos) que recibió."""
+    import json
+    import urllib.parse
+
+    import httpx
+
+    pedidos = []
+    clase = httpx.AsyncClient
+
+    def manejar(peticion):
+        metodo = peticion.url.path.rsplit("/", 1)[-1]
+        datos = {k: v[0] for k, v in urllib.parse.parse_qs(peticion.content.decode()).items()}
+        pedidos.append((metodo, json.loads(datos["menu_button"]) if "menu_button" in datos else datos))
+        if metodo == "getMe":
+            return httpx.Response(200, json={"ok": True, "result": {"username": "bot_de_prueba"}})
+        if metodo == "getChatMenuButton":
+            return httpx.Response(200, json={"ok": True, "result": {"type": boton_actual}})
+        return httpx.Response(200 if acepta else 400, json={"ok": acepta, "description": "" if acepta else "Bad Request"})
+
+    monkeypatch.setattr(tg.httpx, "AsyncClient", lambda **_: clase(transport=httpx.MockTransport(manejar)))
+    monkeypatch.setattr(tg.config, "telegram_token", TOKEN)
+    monkeypatch.setattr(tg, "_NOMBRE_BOT", {})
+    return pedidos
+
+
+def _grupo_de_mentira(monkeypatch, guardado: int | None, respuestas: dict | None = None):
+    """Un grupo de mentira para el mensaje anclado → (los pedidos que recibió Telegram, lo que quedó guardado).
+    `respuestas`: {método: (código, descripción)} para lo que Telegram rechaza; lo demás lo acepta."""
+    import urllib.parse
+    from contextlib import asynccontextmanager
+
+    import httpx
+
+    from rimay import db
+
+    pedidos, estado = [], {"mensaje": guardado}
+    clase = httpx.AsyncClient
+
+    def manejar(peticion):
+        metodo = peticion.url.path.rsplit("/", 1)[-1]
+        datos = {k: v[0] for k, v in urllib.parse.parse_qs(peticion.content.decode()).items()}
+        if metodo == "getMe":
+            return httpx.Response(200, json={"ok": True, "result": {"username": "bot_de_prueba"}})
+        pedidos.append((metodo, datos))
+        if metodo in (respuestas or {}):
+            codigo, descripcion = respuestas[metodo]
+            return httpx.Response(codigo, json={"ok": False, "description": descripcion})
+        return httpx.Response(200, json={"ok": True, "result": {"message_id": 901} if metodo == "sendMessage" else True})
+
+    @asynccontextmanager
+    async def sesion_falsa():
+        yield None
+
+    async def leer(_s):
+        return estado["mensaje"]
+
+    async def guardar(_s, mensaje):
+        estado["mensaje"] = mensaje
+
+    monkeypatch.setattr(tg.httpx, "AsyncClient", lambda **_: clase(transport=httpx.MockTransport(manejar)))
+    monkeypatch.setattr(db, "SesionRimay", sesion_falsa)
+    monkeypatch.setattr(tg, "_leer_acceso", leer)
+    monkeypatch.setattr(tg, "_guardar_acceso", guardar)
+    monkeypatch.setattr(tg.config, "telegram_token", TOKEN)
+    monkeypatch.setattr(tg.config, "telegram_chat", "-100777")
+    monkeypatch.setattr(tg.config, "telegram_mini_app", "qillqa")
+    monkeypatch.setattr(tg, "_NOMBRE_BOT", {})
+    return pedidos, estado
+
+
+NO_CAMBIO = (400, "Bad Request: message is not modified: specified new message content and reply markup are exactly the same")
+NO_ESTA = (400, "Bad Request: message to edit not found")
+
+
+def test_el_mensaje_anclado_lleva_el_enlace_escrito_y_ningun_boton():
+    """2026-12-09 (Edison: «Sí, ancla el mensaje»): en un grupo no hay botón de menú; la entrada fija es un mensaje con
+    el enlace de la Mini App, el mismo del botón del chat privado."""
+    texto = tg.texto_del_acceso(tg.enlace_de_la_mini_app("bot_de_prueba", "qillqa"))
+    assert '<a href="https://t.me/bot_de_prueba/qillqa">Abrir Qillqa</a>' in texto and texto.startswith("<b>Qillqa")
+    assert "—" not in texto and "–" not in texto
+    assert tg.enlace_de_la_mini_app("bot_de_prueba", "") == "" and tg.enlace_de_la_mini_app("", "qillqa") == ""
+
+
+def test_la_primera_vez_el_puente_publica_el_acceso_en_el_general_y_lo_ancla_sin_notificar(monkeypatch):
+    import asyncio
+
+    pedidos, estado = _grupo_de_mentira(monkeypatch, None)
+    assert asyncio.run(tg.anclar_acceso())
+    assert [m for m, _ in pedidos] == ["sendMessage", "pinChatMessage"]
+    envio, anclado = pedidos[0][1], pedidos[1][1]
+    assert envio["chat_id"] == "-100777" and "message_thread_id" not in envio and "reply_markup" not in envio
+    assert envio["parse_mode"] == "HTML" and envio["disable_web_page_preview"] == "false"
+    assert "https://t.me/bot_de_prueba/qillqa" in envio["text"]
+    assert anclado == {"chat_id": "-100777", "message_id": "901", "disable_notification": "true"}
+    assert estado["mensaje"] == 901
+
+
+def test_en_cada_arranque_el_acceso_solo_se_revisa(monkeypatch):
+    """Ni otro mensaje ni otro anclado: si alguien lo desancló, así se queda, y el grupo no recibe un «fijó un mensaje»
+    a cada reinicio."""
+    import asyncio
+
+    pedidos, estado = _grupo_de_mentira(monkeypatch, 77, {"editMessageText": NO_CAMBIO})
+    assert asyncio.run(tg.anclar_acceso())
+    assert [m for m, _ in pedidos] == ["editMessageText"] and pedidos[0][1]["message_id"] == "77"
+    assert estado["mensaje"] == 77
+
+
+def test_si_el_texto_del_acceso_cambia_se_edita_el_mismo_mensaje(monkeypatch):
+    import asyncio
+
+    pedidos, estado = _grupo_de_mentira(monkeypatch, 77)
+    assert asyncio.run(tg.anclar_acceso())
+    assert [m for m, _ in pedidos] == ["editMessageText"] and estado["mensaje"] == 77
+
+
+def test_si_borraron_el_acceso_el_puente_lo_publica_de_nuevo(monkeypatch):
+    import asyncio
+
+    pedidos, estado = _grupo_de_mentira(monkeypatch, 77, {"editMessageText": NO_ESTA})
+    assert asyncio.run(tg.anclar_acceso())
+    assert [m for m, _ in pedidos] == ["editMessageText", "sendMessage", "pinChatMessage"]
+    assert estado["mensaje"] == 901
+
+
+def test_si_telegram_no_deja_revisar_el_acceso_no_se_publica_otro_encima(monkeypatch):
+    """Un permiso que falta o la red: no se sabe si el mensaje sigue, así que no se duplica."""
+    import asyncio
+
+    pedidos, estado = _grupo_de_mentira(monkeypatch, 77, {"editMessageText": (403, "Forbidden: bot was kicked")})
+    assert asyncio.run(tg.anclar_acceso()) is False
+    assert [m for m, _ in pedidos] == ["editMessageText"] and estado["mensaje"] == 77
+
+
+def test_con_el_bot_callado_el_acceso_no_se_publica(monkeypatch, fijar_sincronizacion):
+    """La pausa o la sincronización en «ninguno» del centro del bot: nada sale al grupo, tampoco esto."""
+    import asyncio
+
+    pedidos, estado = _grupo_de_mentira(monkeypatch, None)
+    fijar_sincronizacion("ninguno")
+    assert asyncio.run(tg.anclar_acceso()) is False
+    assert pedidos == [] and estado["mensaje"] is None
+
+
+def test_si_el_anclado_falla_el_mensaje_queda_anotado_y_no_se_repite(monkeypatch, caplog):
+    """Sin el permiso de fijar mensajes: el acceso sale, se avisa en el registro, y el siguiente arranque no publica otro."""
+    import asyncio
+    import logging
+
+    pedidos, estado = _grupo_de_mentira(monkeypatch, None, {"pinChatMessage": (400, "Bad Request: not enough rights to manage pinned messages in the chat")})
+    with caplog.at_level(logging.WARNING, logger="qillqa.telegram"):
+        assert asyncio.run(tg.anclar_acceso()) is False
+    assert estado["mensaje"] == 901 and "no lo ancló" in caplog.text and TOKEN not in caplog.text
+
+
+def test_sin_mini_app_y_sin_mensaje_el_puente_no_llama_a_telegram(monkeypatch):
+    """Producción hoy: ni una llamada."""
+    import asyncio
+
+    pedidos, _ = _grupo_de_mentira(monkeypatch, None)
+    monkeypatch.setattr(tg.config, "telegram_mini_app", "")
+    assert asyncio.run(tg.anclar_acceso())
+    assert pedidos == []
+
+
+def test_al_retirar_la_mini_app_el_acceso_se_desancla_y_se_borra(monkeypatch):
+    """Lo automático se puede apagar: quitar la variable quita el mensaje, que ya no abriría nada."""
+    import asyncio
+
+    pedidos, estado = _grupo_de_mentira(monkeypatch, 77)
+    monkeypatch.setattr(tg.config, "telegram_mini_app", "")
+    assert asyncio.run(tg.anclar_acceso())
+    assert [m for m, _ in pedidos] == ["unpinChatMessage", "deleteMessage"] and estado["mensaje"] is None
+
+
+def test_si_el_acceso_ya_no_se_puede_borrar_queda_en_una_linea_que_no_promete_nada(monkeypatch):
+    """Pasadas 48 horas Telegram puede negar el borrado: el mensaje queda desanclado y sin enlace."""
+    import asyncio
+
+    pedidos, estado = _grupo_de_mentira(monkeypatch, 77, {"deleteMessage": (400, "Bad Request: message can't be deleted")})
+    monkeypatch.setattr(tg.config, "telegram_mini_app", "")
+    assert asyncio.run(tg.anclar_acceso())
+    assert [m for m, _ in pedidos] == ["unpinChatMessage", "deleteMessage", "editMessageText"]
+    assert pedidos[-1][1]["text"] == tg.ACCESO_RETIRADO and "t.me" not in pedidos[-1][1]["text"] and estado["mensaje"] is None
+
+
+def test_el_boton_de_menu_abre_la_mini_app_por_su_enlace():
+    """2026-12-09 (Edison, al probar la Mini App): «el botón debe estar aquí, el botón de inicio». Es el botón del chat,
+    no uno de mensaje, y abre el mismo enlace que «Abrir en Qillqa»."""
+    assert tg.boton_de_menu("bot_de_prueba", "qillqa") == {
+        "type": "web_app", "text": "Qillqa", "web_app": {"url": "https://t.me/bot_de_prueba/qillqa"}}
+    assert tg.boton_de_menu("bot_de_prueba", "") is None and tg.boton_de_menu("", "qillqa") is None
+
+
+def test_con_la_mini_app_declarada_el_puente_pone_el_boton(monkeypatch):
+    import asyncio
+
+    pedidos = _telegram_de_mentira(monkeypatch, "commands")
+    monkeypatch.setattr(tg.config, "telegram_mini_app", " qillqa ")
+    assert asyncio.run(tg.poner_boton_de_menu())
+    assert [m for m, _ in pedidos if m != "getMe"] == ["setChatMenuButton"]
+    assert pedidos[-1][1]["web_app"] == {"url": "https://t.me/bot_de_prueba/qillqa"}
+
+
+def test_sin_mini_app_el_puente_no_toca_el_menu_de_ordenes(monkeypatch):
+    """Producción hoy: sin `TELEGRAM_MINI_APP` el puente mira y no escribe nada."""
+    import asyncio
+
+    pedidos = _telegram_de_mentira(monkeypatch, "commands")
+    monkeypatch.setattr(tg.config, "telegram_mini_app", "")
+    assert asyncio.run(tg.poner_boton_de_menu())
+    assert [m for m, _ in pedidos] == ["getChatMenuButton"]
+
+
+def test_al_retirar_la_mini_app_el_boton_vuelve_al_menu_de_ordenes(monkeypatch):
+    """Lo automático se puede apagar: quitar la variable quita el botón, sin ir a @BotFather."""
+    import asyncio
+
+    pedidos = _telegram_de_mentira(monkeypatch, "web_app")
+    monkeypatch.setattr(tg.config, "telegram_mini_app", "")
+    assert asyncio.run(tg.poner_boton_de_menu())
+    assert pedidos == [("getChatMenuButton", {}), ("setChatMenuButton", {})]
+
+
+def test_si_telegram_no_acepta_el_boton_el_arranque_sigue(monkeypatch):
+    import asyncio
+
+    _telegram_de_mentira(monkeypatch, "commands", acepta=False)
+    monkeypatch.setattr(tg.config, "telegram_mini_app", "qillqa")
+    assert asyncio.run(tg.poner_boton_de_menu()) is False
 
 
 def test_el_menu_de_ordenes_sale_del_registro(monkeypatch):

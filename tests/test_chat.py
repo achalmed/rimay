@@ -137,3 +137,12 @@ def test_busqueda_sin_tildes_y_por_comienzo_de_palabra():
     assert params["t0"] == r"\mpresupu" and params["t1"] == r"\mley" and params["q"] == "Presupu LEY"
     # Sin palabras útiles, solo el texto completo.
     assert "translate" not in str(chat.condicion_busqueda("¿?").compile(dialect=postgresql.dialect()))
+
+
+def test_en_la_semana_solo_la_actividad_de_la_agenda_es_de_un_aviso_vivo():
+    """2026-12-11: las actividades de tipo «Semana de representación» van a su tema. Los pedidos y el informe comparten
+    la entidad de la semana («sr:7») y ninguno reemplaza a otro; la actividad («evento:9») sí deja solo su último aviso."""
+    assert chat.en_flujo("representacion", "evento:9") == "representacion"
+    assert chat.en_flujo("representacion", "sr:7") == "" and chat.en_flujo("representacion", "") == ""
+    assert chat.en_flujo("agenda", "evento:9") == "agenda" and chat.en_flujo("recibidos", "entrada:3") == "recibidos"
+    assert chat.en_flujo("general", "evento:9") == ""

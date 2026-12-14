@@ -622,6 +622,16 @@ export function colorDePersona(id: number | string | null | undefined): string {
   return COLORES_PERSONA[n % COLORES_PERSONA.length]
 }
 
+/** Los mismos, aclarados, para LEERSE como nombre sobre la burbuja en modo oscuro (2026-12-13): los de arriba están
+ *  medidos contra el blanco y sobre la superficie oscura no llegaban a 3:1. El avatar sigue con los de arriba. */
+export const COLORES_PERSONA_OSCURO = ['#B2B2B4', '#A9B6B7', '#ACB4C0', '#AAB7AB', '#C0B192', '#BAB1AC', '#B8B1C1', '#BEB1A1'] as const
+
+/** El color con que se escribe el nombre de una persona, según el modo de la página. */
+export function letraDePersona(id: number | string | null | undefined, oscuro: boolean): string {
+  const c = colorDePersona(id)
+  return oscuro ? COLORES_PERSONA_OSCURO[(COLORES_PERSONA as readonly string[]).indexOf(c)] ?? c : c
+}
+
 export const VENTANA_GRUPO_MS = 5 * 60 * 1000
 
 /**

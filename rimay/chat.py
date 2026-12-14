@@ -248,8 +248,21 @@ FLUJOS = {
     "pleno": ("pleno",),
     "comisiones": ("comisiones",),
     "tareas": ("tareas",),
+    # Las actividades de la Agenda de tipo «Semana de representación» van a su tema (2026-12-11): un aviso vivo por
+    # actividad, como en «Agenda». Solo ellas: ver `FLUJO_SOLO_DE`.
+    "representacion": ("representacion",),
 }
 FLUJO_DE = {clave: flujo for flujo, claves in FLUJOS.items() for clave in claves}
+# Un flujo que comparte su tema con avisos que NO son de un aviso vivo por cosa: solo las entidades de este prefijo
+# entran en él. En «Semana de representación», los pedidos derivados y el informe llevan todos la entidad de la semana
+# («sr:7»): cada uno es un aviso distinto y ninguno reemplaza a otro; la actividad de la Agenda («evento:9») sí.
+FLUJO_SOLO_DE = {"representacion": "evento:"}
+
+
+def en_flujo(clave: str, entidad: str) -> str:
+    """El flujo de un aviso vivo por cosa al que pertenece esa entidad en ese tema, o "" (pura)."""
+    flujo = FLUJO_DE.get(clave, "")
+    return flujo if flujo and (entidad or "").startswith(FLUJO_SOLO_DE.get(flujo, "")) else ""
 UN_SOLO_AVISO = ("programacion",)
 # El orden de cada sección: el del flujo (la web lo sigue; lo demás, después, por actividad).
 ORDEN_TEMAS = ("general", "coordinacion", "directorio", "qillqa-novedades",
@@ -664,7 +677,7 @@ async def _limpiar_tablero(sesion: AsyncSession) -> list[int]:
         clave = canales[cid]
         if clave in UN_SOLO_AVISO:
             llave = ("solo", clave)
-        elif entidad:
+        elif entidad and en_flujo(clave, entidad):
             llave = (FLUJO_DE[clave], entidad)
         else:
             continue
@@ -683,7 +696,7 @@ async def avisos_que_reemplaza(sesion: AsyncSession, canal: Canal, entidad: str,
     hilo también se retira: el hilo queda con su padre)."""
     if canal.clave in UN_SOLO_AVISO:
         q = select(Mensaje).where(Mensaje.canal_id == canal.id)
-    elif canal.clave in FLUJO_DE and entidad:
+    elif entidad and en_flujo(canal.clave, entidad):
         ids = select(Canal.id).where(Canal.clase == "tema", Canal.clave.in_(FLUJOS[FLUJO_DE[canal.clave]]))
         q = select(Mensaje).where(Mensaje.canal_id.in_(ids), Mensaje.entidad == entidad)
     else:
@@ -695,7 +708,7 @@ async def avisos_que_reemplaza(sesion: AsyncSession, canal: Canal, entidad: str,
 async def avisos_de_flujo(sesion: AsyncSession, entidad: str, flujo: str) -> list[Mensaje]:
     """Los avisos del sistema vigentes de una entidad en los temas de un flujo (para retirarlos: el documento volvió a
     borrador o se archivó)."""
-    if flujo not in FLUJOS or not entidad:
+    if flujo not in FLUJOS or not entidad or not entidad.startswith(FLUJO_SOLO_DE.get(flujo, "")):
         return []
     ids = select(Canal.id).where(Canal.clase == "tema", Canal.clave.in_(FLUJOS[flujo]))
     q = select(Mensaje).where(Mensaje.canal_id.in_(ids), Mensaje.entidad == entidad, Mensaje.autor_id.is_(None),

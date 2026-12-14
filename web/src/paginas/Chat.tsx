@@ -2,9 +2,11 @@
  * CHAT — el módulo de conversación del equipo (fase 8.3, 2026-10-12; diseño en
  * docs/plataforma/propuesta-automatizacion.md §5.4).
  *
- *   ┌ lista de canales (320) │ conversación [| hilo (360)] │ ficha de la entidad (360, ≥ 1440) ┐
+ *   ┌ lista de canales (320) │ conversación [| hilo (360)] │ panel de la conversación (320, ≥ 1280, sin hilo) ┐
  *
- * Entre 900 y 1440 px, dos columnas (lista y conversación, el hilo al lado de esta); en el
+ * El panel (2026-12-13, `PanelConversacion`) lo pinta la propia conversación: con quién se habla, integrantes, archivos y
+ * enlaces recientes y, si la hay, la entidad vinculada con su mapa (antes un panel aparte, solo desde 1440 px). Desde
+ * 900 px, dos columnas (lista y conversación, el hilo al lado de esta); en el
  * celular, lista → conversación con «volver», y el hilo reemplaza a la conversación.
  * `?canal=N` abre un canal, `?directo=UID` el directo con esa persona (se crea si no existe),
  * `?mensaje=M` se desplaza hasta ese mensaje (el destino `chat:<canal>:<mensaje>` de la
@@ -24,42 +26,21 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
 import Box from '@mui/material/Box'
-import Button from '@mui/material/Button'
-import Chip from '@mui/material/Chip'
 import Snackbar from '@mui/material/Snackbar'
 import Alert from '@mui/material/Alert'
-import Typography from '@mui/material/Typography'
+import Button from '@mui/material/Button'
 import useMediaQuery from '@mui/material/useMediaQuery'
 import { useTheme } from '@mui/material/styles'
 import ForumOutlinedIcon from '@mui/icons-material/ForumOutlined'
-import LinkIcon from '@mui/icons-material/Link'
-import OpenInNewIcon from '@mui/icons-material/OpenInNew'
-import { Desplazable, api, Marco, MapaLocal, PALETA } from '@qillqa/tiqsi'
-import { rutaVinculo } from '../componentes/chat/apoyo'
+import { api, entrada, FICHA, Marco, PALETA, VacioFicha } from '@qillqa/tiqsi'
 import Conversacion from '../componentes/chat/Conversacion'
 import DialogoNuevoCanal from '../componentes/chat/DialogoNuevoCanal'
 import ListaCanales from '../componentes/chat/ListaCanales'
-import { idDelToken, nombreEntidad, type Canal, type Mensaje, type PersonaEquipo } from '../componentes/chat/mensajes'
+import { idDelToken, type Canal, type Mensaje, type PersonaEquipo } from '../componentes/chat/mensajes'
 import { useSucesosChat } from '../componentes/chat/socket'
 import { useVentanaVisible } from '../componentes/chat/teclado'
 
 const REFRESCAN_LISTA = new Set(['mensaje', 'mensaje_eliminado', 'canal', 'leido', 'sondeo', 'conectado'])
-
-function PanelEntidad({ entidad, etiqueta }: { entidad: string; etiqueta?: string }) {
-  const navegar = useNavigate()
-  const ruta = rutaVinculo(entidad)
-  return (
-    <Desplazable sx={{ height: '100%', bgcolor: 'background.paper' }} sxContenido={{ display: 'flex', flexDirection: 'column', p: 2, gap: 1.5 }}>
-      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-        <Chip size="small" variant="outlined" icon={<LinkIcon sx={{ fontSize: '15px !important' }} />} label={nombreEntidad(entidad, etiqueta)} sx={{ maxWidth: 220 }} />
-        <Box sx={{ flex: 1 }} />
-        {ruta && <Button size="small" variant="outlined" startIcon={<OpenInNewIcon />} onClick={() => navegar(ruta)}>Abrir</Button>}
-      </Box>
-      <Typography variant="caption" color="text.secondary">Lo que se conversa aquí es sobre esta entidad; sus relaciones, debajo.</Typography>
-      <MapaLocal foco={entidad} alto={320} />
-    </Desplazable>
-  )
-}
 
 // Un solo POST por persona aunque el efecto de `?directo=` corra dos veces (StrictMode en
 // desarrollo) o el enlace se pulse de nuevo mientras va el primero: la promesa en curso se comparte.
@@ -78,7 +59,8 @@ export default function Chat() {
   const tema = useTheme()
   const ancha = useMediaQuery(tema.breakpoints.up('md'))
   const celular = useMediaQuery(tema.breakpoints.down('sm'))
-  const muyAncha = useMediaQuery('(min-width:1440px)')
+  // Desde 1280 px cabe el panel de la conversación al costado (cada panel de la vista dividida mide su propio ancho).
+  const cabePanel = useMediaQuery('(min-width:1280px)')
   const tactil = useMediaQuery('(pointer: coarse)')
   const navegar = useNavigate()
   const [consulta, setConsulta] = useSearchParams()
@@ -281,11 +263,12 @@ export default function Chat() {
       alCambiar={cargarCanales}
       alSalir={alSalir}
       secundaria={Boolean(hilo)}
+      conPanel={cabePanel && !hilo}
     />
   ) : (
-    <Box sx={{ height: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', color: 'text.secondary', p: 4, textAlign: 'center' }}>
-      <ForumOutlinedIcon sx={{ fontSize: 48, color: PALETA.apagado, mb: 1 }} />
-      <Typography variant="body2">Elija una conversación o pulse «Nuevo».</Typography>
+    <Box sx={{ height: '100%', width: '100%', display: 'grid', placeItems: 'center' }}>
+      <VacioFicha icono={<ForumOutlinedIcon />} titulo="Elija una conversación" texto="Sus mensajes se abren aquí, al lado de la lista."
+        accion={<Button variant="outlined" onClick={() => setDialogoNuevo(true)} sx={{ borderRadius: 999 }}>Nueva conversación</Button>} />
     </Box>
   )
   const panelHilo = actual && hilo && (
@@ -300,7 +283,6 @@ export default function Chat() {
       alCambiar={cargarCanales}
     />
   )
-  const conEntidad = muyAncha && Boolean(actual?.entidad)
   const sinBarraInferior = celular && Boolean(canalId)
   // Alto de la página: la ventana menos lo que queda arriba y la barra inferior (64 px más la franja
   // segura del iPhone, como la dibuja el Marco); en el celular con la parte visible medida, esa medida
@@ -317,15 +299,14 @@ export default function Chat() {
     <Marco modulo="chat" titulo={!ancha && actual ? actual.nombre : undefined} opciones={[]} sinBarraInferior={sinBarraInferior} fondo={PALETA.fondo}>
       <Box ref={raiz} sx={{ height: altoNormal, flex: 'none', overflow: 'hidden', display: 'flex', flexDirection: 'column', minHeight: 0, ...marcoTeclado }}>
         {ancha ? (
-          <Box sx={{ flex: 1, minHeight: 0, display: 'grid', gridTemplateRows: 'minmax(0, 1fr)', gridTemplateColumns: conEntidad ? '320px minmax(0, 1fr) 360px' : '320px minmax(0, 1fr)' }}>
-            <Box sx={{ minHeight: 0, borderRight: '1px solid', borderColor: 'divider' }}>{lista}</Box>
-            <Box sx={{ minHeight: 0, display: 'flex', minWidth: 0 }}>
+          // El mosaico (2026-12-13): la lista y la conversación son dos fichas sobre el fondo; la pieza en tinta de la
+          // pantalla es la conversación elegida de la lista.
+          <Box sx={{ flex: 1, minHeight: 0, display: 'grid', gridTemplateRows: 'minmax(0, 1fr)', gridTemplateColumns: { md: '320px minmax(0, 1fr)', lg: '340px minmax(0, 1fr)' }, gap: { md: 1, lg: 1.5 }, p: { md: 1, lg: 1.5 } }}>
+            <Box sx={{ ...FICHA, minHeight: 0, overflow: 'hidden', ...entrada(0) }}>{lista}</Box>
+            <Box sx={{ ...FICHA, minHeight: 0, display: 'flex', overflow: 'hidden', ...entrada(1) }}>
               <Box sx={{ flex: 1, minWidth: 0, minHeight: 0 }}>{conversacion}</Box>
               {panelHilo && <Box sx={{ width: 360, flexShrink: 0, minHeight: 0, borderLeft: '1px solid', borderColor: 'divider' }}>{panelHilo}</Box>}
             </Box>
-            {conEntidad && actual && (
-              <Box sx={{ minHeight: 0, borderLeft: '1px solid', borderColor: 'divider' }}><PanelEntidad entidad={actual.entidad} etiqueta={actual.entidad_etiqueta} /></Box>
-            )}
           </Box>
         ) : (
           <Box sx={{ flex: 1, minHeight: 0 }}>{!canalId ? lista : panelHilo || conversacion}</Box>

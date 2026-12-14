@@ -40,6 +40,10 @@ class ConfigRimay(BaseSettings):
     # Los remitentes autorizados (2026-11-07): «id_de_telegram:usuario_de_qillqa,…». Con la lista, solo ellos registran
     # documentos y consultan, y cada documento queda a nombre de SU cuenta; sin ella, el grupo entero (como antes).
     telegram_cuentas: str = ""
+    # El nombre corto de la MINI APP de Qillqa en @BotFather (2026-12-09,
+    # `qillqa/docs/plataforma/propuesta-mini-app-telegram.md`): con él, los enlaces «Abrir en Qillqa» abren Qillqa
+    # DENTRO de Telegram (`t.me/<bot>/<app>?startapp=…`); sin él, la web de siempre. Es el interruptor de la Mini App.
+    telegram_mini_app: str = ""
     # A quién cita el aviso de cada tema en Telegram (2026-11-12): «clave_del_tema:usuario_de_qillqa|Nombre visible, …»
     # (el usuario, uno de TELEGRAM_CUENTAS). Vacía: los avisos no citan a nadie.
     telegram_citar: str = ""

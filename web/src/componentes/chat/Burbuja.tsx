@@ -55,14 +55,14 @@ import ForumOutlinedIcon from '@mui/icons-material/ForumOutlined'
 import LinkIcon from '@mui/icons-material/Link'
 import ReplyOutlinedIcon from '@mui/icons-material/ReplyOutlined'
 import { copiarTexto, rutaVinculo, abrirTarjeta } from './apoyo'
-import { PALETA } from '@qillqa/tiqsi'
+import { CURVA, PALETA, modo } from '@qillqa/tiqsi'
 import Adjunto from './Adjunto'
 import VistaEncuesta from './Encuesta'
 import TarjetaSistema, { AvatarSistema, colorDeIcono, tieneTarjeta } from './TarjetaSistema'
 import type { EstadoEntrega } from './entrega'
 import AvatarPersona from './Avatar'
 import {
-  bloqueLargo, claveAccion, colorDePersona, disposicionAcciones, EMOJIS, esMensajeHumano, fragmento, horaDe, lineasOrdenadas, nombreEntidad, partirBloque, pesoAccion, plural,
+  bloqueLargo, claveAccion, disposicionAcciones, EMOJIS, esMensajeHumano, fragmento, horaDe, letraDePersona, lineasOrdenadas, nombreEntidad, partirBloque, pesoAccion, plural,
   rotuloAccion, tituloBloque, trozosConFormato,
   type Accion, type Mensaje,
 } from './mensajes'
@@ -101,7 +101,17 @@ interface Props {
   alInfo?: (m: Mensaje) => void
   /** El anterior también es del sistema (las tarjetas seguidas van más juntas). */
   seguidaSistema?: boolean
+  /** Llegó (o se envió) con la conversación ya abierta: entra suave, subiendo un poco (2026-12-13). */
+  nuevo?: boolean
 }
+
+/** La entrada de un mensaje nuevo: sube 6 px y aparece, sin rebote. Solo rellena hacia atrás (`backwards`): al terminar
+ *  no deja su `transform` puesto, que taparía el del gesto de deslizar para responder. */
+const ENTRA = {
+  '@keyframes rimay-mensaje-entra': { from: { opacity: 0, transform: 'translateY(6px)' }, to: { opacity: 1, transform: 'none' } },
+  animation: `rimay-mensaje-entra 240ms ${CURVA} backwards`,
+  '@media (prefers-reduced-motion: reduce)': { animation: 'none' },
+} as const
 
 const PULSACION_MS = 450
 const DESLIZ_PX = 56
@@ -109,18 +119,21 @@ const DESLIZ_PX = 56
 const ROTULO_ENTREGA: Record<EstadoEntrega, string> = { pendiente: 'Pendiente de envío', enviado: 'Enviado', recibido: 'Recibido', leido: 'Leído' }
 
 /** ✓ enviado · ✓✓ recibido · ✓✓ en color leído · reloj pendiente (como en WhatsApp, con la paleta de Qillqa). */
-export function MarcaEntrega({ estado }: { estado: EstadoEntrega }) {
-  const sx = { fontSize: 16, verticalAlign: '-3px', ml: 0.4, color: estado === 'leido' ? PALETA.info : PALETA.textoTenue }
+export function MarcaEntrega({ estado, sobreTinta }: { estado: EstadoEntrega; sobreTinta?: boolean }) {
+  // Sobre la burbuja en tinta no hay color que valga: leído va pleno y lo demás, atenuado.
+  const sx = sobreTinta
+    ? { fontSize: 16, verticalAlign: '-3px', ml: 0.4, color: 'inherit', opacity: estado === 'leido' ? 1 : 0.55 }
+    : { fontSize: 16, verticalAlign: '-3px', ml: 0.4, color: estado === 'leido' ? PALETA.info : PALETA.textoTenue }
   const Icono = estado === 'pendiente' ? ScheduleIcon : estado === 'enviado' ? DoneIcon : DoneAllIcon
   return <Icono sx={estado === 'pendiente' ? { ...sx, fontSize: 13, verticalAlign: '-2px' } : sx} aria-label={ROTULO_ENTREGA[estado]} titleAccess={ROTULO_ENTREGA[estado]} />
 }
 
 /** La hora (y «editado») que va dentro de la burbuja, abajo a la derecha: flota al final de la última línea del texto. */
-function Pie({ texto, estado }: { texto: string; estado?: EstadoEntrega }) {
+function Pie({ texto, estado, sobreTinta }: { texto: string; estado?: EstadoEntrega; sobreTinta?: boolean }) {
   return (
-    <Box component="span" sx={{ float: 'right', ml: 1, mt: '6px', position: 'relative', top: 1, fontSize: 11, lineHeight: 1.2, color: PALETA.textoTenue, whiteSpace: 'nowrap', userSelect: 'none' }}>
-      {texto}
-      {estado && <MarcaEntrega estado={estado} />}
+    <Box component="span" sx={{ float: 'right', ml: 1, mt: '6px', position: 'relative', top: 1, fontSize: 11, lineHeight: 1.2, color: sobreTinta ? 'primary.contrastText' : PALETA.textoTenue, whiteSpace: 'nowrap', userSelect: 'none' }}>
+      <Box component="span" sx={{ opacity: sobreTinta ? 0.7 : 1 }}>{texto}</Box>
+      {estado && <MarcaEntrega estado={estado} sobreTinta={sobreTinta} />}
     </Box>
   )
 }
@@ -138,17 +151,18 @@ const PARRAFO = { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', lineHeight: 
  * enlaces, que se abren en otra pestaña. El enlace detiene el gesto de la burbuja (pulsación larga,
  * deslizar para responder) para que tocarlo no abra la barra ni responda.
  */
-function Trozos({ texto, cuentas }: { texto: string; cuentas: string[] }) {
+function Trozos({ texto, cuentas, sobreTinta }: { texto: string; cuentas: string[]; sobreTinta?: boolean }) {
+  const acento = sobreTinta ? 'inherit' : 'primary.main'
   return (
     <>
       {trozosConFormato(texto, cuentas).map((x, i) =>
         x.enlace ? (
           <Box key={i} component="a" href={x.enlace} target="_blank" rel="noopener noreferrer"
             onPointerDown={(e: React.PointerEvent) => e.stopPropagation()} onClick={(e: React.MouseEvent) => e.stopPropagation()}
-            sx={{ color: 'primary.main', textDecoration: 'underline', textUnderlineOffset: 2, fontWeight: x.negrita ? 700 : undefined, wordBreak: 'break-all' }}>
+            sx={{ color: acento, textDecoration: 'underline', textUnderlineOffset: 2, fontWeight: x.negrita ? 700 : undefined, wordBreak: 'break-all' }}>
             {x.texto}
           </Box>
-        ) : x.mencion ? <Box key={i} component="span" sx={{ fontWeight: x.negrita ? 700 : 600, color: 'primary.main' }}>{x.texto}</Box>
+        ) : x.mencion ? <Box key={i} component="span" sx={{ fontWeight: x.negrita ? 700 : 600, color: acento }}>{x.texto}</Box>
           : x.negrita ? <Box key={i} component="strong" sx={{ fontWeight: 700, fontStyle: x.cursiva ? 'italic' : undefined }}>{x.texto}</Box>
           : x.cursiva ? <Box key={i} component="em">{x.texto}</Box> : <span key={i}>{x.texto}</span>,
       )}
@@ -160,13 +174,13 @@ function Trozos({ texto, cuentas }: { texto: string; cuentas: string[] }) {
  * El texto con menciones y, si trae un bloque `tipo: …`, el bloque en monoespaciada (plegado si
  * es largo). `pie` (la hora) se cuelga al final del último trozo.
  */
-function Texto({ texto, cuentas, tenue, pie, abierto, alAlternar }: { texto: string; cuentas: string[]; tenue?: boolean; pie?: React.ReactNode; abierto: boolean; alAlternar: (v: boolean) => void }) {
+function Texto({ texto, cuentas, tenue, pie, abierto, alAlternar, sobreTinta }: { texto: string; cuentas: string[]; tenue?: boolean; pie?: React.ReactNode; abierto: boolean; alAlternar: (v: boolean) => void; sobreTinta?: boolean }) {
   const { antes, bloque, despues } = partirBloque(texto)
   const largo = bloqueLargo(bloque)
   const parrafo = (t: string, conPie: boolean) =>
     t || conPie ? (
-      <Typography variant="body2" component="div" sx={{ ...PARRAFO, fontSize: { xs: 16, md: 14 }, color: tenue ? 'text.secondary' : 'text.primary' }}>
-        <Trozos texto={t} cuentas={cuentas} />
+      <Typography variant="body2" component="div" sx={{ ...PARRAFO, fontSize: { xs: 16, md: 14 }, color: sobreTinta ? 'primary.contrastText' : tenue ? 'text.secondary' : 'text.primary' }}>
+        <Trozos texto={t} cuentas={cuentas} sobreTinta={sobreTinta} />
         {conPie && pie}
       </Typography>
     ) : null
@@ -345,7 +359,7 @@ function Reacciones({ m, propio, alReaccionar }: { m: Mensaje; propio: boolean; 
     <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5, mt: -0.75, mb: 0.25, px: 0.75, justifyContent: propio ? 'flex-end' : 'flex-start', position: 'relative', zIndex: 1 }}>
       {lista.map((r) => (
         <ButtonBase key={r.emoji} onClick={alReaccionar ? () => alReaccionar(r.emoji) : undefined} aria-label={`${r.emoji} ${r.n}${r.mia ? ', suya' : ''}`}
-          sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.4, px: 0.75, py: 0.15, borderRadius: 999, fontSize: 13, bgcolor: 'background.paper', border: '1px solid', borderColor: r.mia ? 'primary.main' : 'divider', boxShadow: '0 1px 2px rgba(36,31,28,.10)', color: r.mia ? 'primary.main' : 'text.secondary', fontWeight: r.mia ? 700 : 400 }}>
+          sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.4, px: 0.75, py: 0.15, minHeight: 24, borderRadius: 999, fontSize: 13, bgcolor: 'background.paper', border: '1px solid', borderColor: r.mia ? 'primary.main' : 'divider', boxShadow: '0 1px 2px rgba(36,31,28,.10)', color: r.mia ? 'primary.main' : 'text.secondary', fontWeight: r.mia ? 700 : 400 }}>
           <span>{r.emoji}</span>
           {r.n > 1 && <span>{r.n}</span>}
         </ButtonBase>
@@ -406,12 +420,15 @@ function BarraMensaje({ ancla, m, propio, puedeEliminar, enHilo, alCerrar, alRes
 }
 
 /** Fragmento del mensaje al que se responde, como en WhatsApp: barra de color y una línea. */
-function Cita({ m }: { m: Mensaje }) {
-  const color = m.autor_id === null ? PALETA.textoTenue : colorDePersona(m.autor_id)
+function Cita({ m, sobreTinta }: { m: Mensaje; sobreTinta?: boolean }) {
+  const color = sobreTinta ? 'inherit' : m.autor_id === null ? PALETA.textoTenue : letraDePersona(m.autor_id, modo() === 'oscuro')
   return (
-    <Box sx={{ bgcolor: PALETA.velo, borderRadius: 1.5, px: 1, py: 0.5, mb: 0.5 }}>
+    // Sobre la tinta, la cita es una superficie aparte: un velo del color del texto, con su línea al costado.
+    <Box sx={sobreTinta
+      ? { color: 'primary.contrastText', borderLeft: '2px solid', borderColor: 'currentColor', borderRadius: 0.5, pl: 1, pr: 0.5, py: 0.25, mb: 0.5, opacity: 0.85 }
+      : { bgcolor: PALETA.velo, borderRadius: 1.5, px: 1, py: 0.5, mb: 0.5 }}>
       <Typography sx={{ fontSize: 12, fontWeight: 700, color, lineHeight: 1.3 }} noWrap>{m.autor}</Typography>
-      <Typography sx={{ fontSize: 13, color: 'text.secondary', lineHeight: 1.3 }} noWrap>{m.eliminado ? 'Mensaje eliminado' : fragmento(m.texto || (m.archivos.length ? m.archivos[0].nombre : ''))}</Typography>
+      <Typography sx={{ fontSize: 13, color: sobreTinta ? 'inherit' : 'text.secondary', lineHeight: 1.3 }} noWrap>{m.eliminado ? 'Mensaje eliminado' : fragmento(m.texto || (m.archivos.length ? m.archivos[0].nombre : ''))}</Typography>
     </Box>
   )
 }
@@ -419,7 +436,7 @@ function Cita({ m }: { m: Mensaje }) {
 /** Donde se toca con el dedo (celular, tableta, laptop táctil). */
 const TACTIL = '@media (pointer: coarse)'
 
-function Burbuja({ m, propio, puedeEliminar, enHilo, resaltado, cuentas, inicio, fin, citado, hechas, alAccion, alFallar, puedeCerrarEncuesta = false, entrega, seguidaSistema, cita = false, ...manejadores }: Props) {
+function Burbuja({ m, propio, puedeEliminar, enHilo, resaltado, cuentas, inicio, fin, citado, hechas, alAccion, alFallar, puedeCerrarEncuesta = false, entrega, seguidaSistema, cita = false, nuevo = false, ...manejadores }: Props) {
   // Los manejadores, ya ligados a este mensaje, para las piezas de dentro.
   const { alResponder: responderA, alEditar: editarA, alEliminar: eliminarA, alReaccionar: reaccionarA, alVotar: votarA, alCerrarEncuesta: cerrarA, alInfo: infoA } = manejadores
   const alResponder = responderA ? () => responderA(m) : undefined
@@ -476,7 +493,7 @@ function Burbuja({ m, propio, puedeEliminar, enHilo, resaltado, cuentas, inicio,
   }
   if (m.autor_id === null && !humano) {
     return (
-      <Box id={`mensaje-${m.id}`} sx={{ display: 'flex', justifyContent: 'center', px: 2, py: 0.5 }}>
+      <Box id={`mensaje-${m.id}`} sx={{ display: 'flex', justifyContent: 'center', px: 2, py: 0.5, ...(nuevo ? ENTRA : {}) }}>
         <Box sx={{ maxWidth: 'min(92%, 520px)', bgcolor: 'background.paper', borderRadius: 3, px: 1.5, py: 0.75, textAlign: 'center', outline: borde, boxShadow: '0 1px 1px rgba(36,31,28,.06)' }}>
           {m.eliminado ? (
             <Typography variant="body2" component="div" sx={{ ...PARRAFO, color: 'text.disabled', fontStyle: 'italic' }}>Mensaje eliminado<Pie texto={hora} /></Typography>
@@ -492,7 +509,7 @@ function Burbuja({ m, propio, puedeEliminar, enHilo, resaltado, cuentas, inicio,
 
   const firma = humano && m.tarjeta && 'firma' in m.tarjeta ? m.tarjeta.firma || 'Sistema' : m.autor
   const icono = humano && m.tarjeta && 'icono' in m.tarjeta ? m.tarjeta.icono : undefined
-  const color = humano ? colorDeIcono(icono) : colorDePersona(m.autor_id)
+  const color = humano ? colorDeIcono(icono) : letraDePersona(m.autor_id, modo() === 'oscuro')
   if (humano) {
     inicio = true
     fin = true
@@ -504,7 +521,11 @@ function Burbuja({ m, propio, puedeEliminar, enHilo, resaltado, cuentas, inicio,
   const esquinas = propio
     ? { borderTopRightRadius: inicio ? radio : chico, borderBottomRightRadius: fin ? 0 : chico }
     : { borderTopLeftRadius: inicio ? radio : chico, borderBottomLeftRadius: fin ? 0 : chico }
-  const fondo = propio ? PALETA.guindaSuave : PALETA.superficie
+  // La jerarquía (2026-12-13): lo propio que es solo texto va EN TINTA, con la letra clara; lo ajeno, en superficie. Lo
+  // propio que lleva algo dentro (un archivo, una encuesta, un bloque, botones) sigue en tinta suave: lo de dentro
+  // tiene sus propios colores y no se invierte.
+  const sobreTinta = propio && conTexto && m.archivos.length === 0 && m.acciones.length === 0 && !m.entidad && partirBloque(m.texto).bloque === null
+  const fondo = sobreTinta ? 'primary.main' : propio ? PALETA.guindaSuave : PALETA.superficie
   // La hora va dentro del texto (flotando al final) salvo cuando lo último es el botón del bloque o no hay texto.
   const pieDentro = conTexto && !ultimoEsBoton(m.texto, bloqueAbierto)
   const marca = propio && !m.eliminado ? entrega : undefined
@@ -523,6 +544,7 @@ function Burbuja({ m, propio, puedeEliminar, enHilo, resaltado, cuentas, inicio,
         display: 'flex', flexDirection: propio ? 'row-reverse' : 'row', alignItems: 'flex-end', gap: 0.75, px: { xs: 1, sm: 2 },
         pt: inicio ? 0.75 : 0.2, pb: 0.2, touchAction: 'pan-y', position: 'relative',
         transform: desliz ? `translateX(${desliz}px)` : undefined, transition: desliz ? undefined : 'transform .18s',
+        ...(nuevo ? ENTRA : {}),
         // Ocultos, tampoco reciben el toque ni el clic (una laptop táctil tocaba «Eliminar» sin verlo).
         '& .acciones': { opacity: 0, pointerEvents: 'none', transition: 'opacity .12s' },
         '&:hover .acciones, &:focus-within .acciones': { opacity: 1, pointerEvents: 'auto' },
@@ -574,7 +596,7 @@ function Burbuja({ m, propio, puedeEliminar, enHilo, resaltado, cuentas, inicio,
               <Typography className="nombre" sx={{ fontSize: 13, fontWeight: 700, color, lineHeight: 1.3, minWidth: 0 }} noWrap>{m.autor}</Typography>
             </Box>
           )}
-          {citado && (inicio || m.responde_a_id) && !m.eliminado && <Cita m={citado} />}
+          {citado && (inicio || m.responde_a_id) && !m.eliminado && <Cita m={citado} sobreTinta={sobreTinta} />}
           {m.eliminado ? (
             <Typography variant="body2" component="div" sx={{ ...PARRAFO, color: 'text.disabled', fontStyle: 'italic', fontSize: { xs: 16, md: 14 } }}>Mensaje eliminado<Pie texto={rotuloHora} /></Typography>
           ) : (
@@ -585,7 +607,7 @@ function Burbuja({ m, propio, puedeEliminar, enHilo, resaltado, cuentas, inicio,
                 </Box>
               )}
               {conTexto && humano && <TextoOrdenado texto={m.texto} cuentas={cuentas} pie={<Pie texto={rotuloHora} />} />}
-              {conTexto && !humano && <Texto texto={m.texto} cuentas={cuentas} pie={<Pie texto={rotuloHora} estado={marca} />} abierto={bloqueAbierto} alAlternar={setBloqueAbierto} />}
+              {conTexto && !humano && <Texto texto={m.texto} cuentas={cuentas} pie={<Pie texto={rotuloHora} estado={marca} sobreTinta={sobreTinta} />} abierto={bloqueAbierto} alAlternar={setBloqueAbierto} sobreTinta={sobreTinta} />}
               {encuesta && <VistaEncuesta e={encuesta} hora={rotuloHora} puedeCerrar={puedeCerrarEncuesta} alVotar={alVotar} alCerrar={alCerrarEncuesta} />}
               {!pieDentro && !encuesta && (
                 <Typography variant="caption" sx={{ display: 'block', textAlign: 'right', color: PALETA.textoTenue, fontSize: 11, lineHeight: 1.2, mt: 0.5 }}>{rotuloHora}{marca && <MarcaEntrega estado={marca} />}</Typography>
@@ -596,7 +618,7 @@ function Burbuja({ m, propio, puedeEliminar, enHilo, resaltado, cuentas, inicio,
         </Box>
         <Reacciones m={m} propio={propio} alReaccionar={alReaccionar} />
         {m.respuestas > 0 && !enHilo && alResponder && (
-          <Button size="small" startIcon={<ForumOutlinedIcon />} onClick={alResponder} sx={{ py: 0, minHeight: 24, fontSize: 12.5, textTransform: 'none', [TACTIL]: { minHeight: 40, px: 1.25, fontSize: 14 } }}>
+          <Button size="small" startIcon={<ForumOutlinedIcon />} onClick={alResponder} sx={{ py: 0, minHeight: 24, fontSize: 13, textTransform: 'none', [TACTIL]: { minHeight: 40, px: 1.25, fontSize: 14 } }}>
             {plural(m.respuestas, 'respuesta', 'respuestas')}
           </Button>
         )}

@@ -42,7 +42,8 @@ def test_el_contrato_del_chat_solo_ofrece_lo_suyo():
 
     c = rimay_contrato.CONVERSACIONES_V1
     assert sorted(dir(c)) == ["actualizar", "acuse", "adjuntos_viejos", "archivos_huerfanos", "bot_comprobar", "bot_cuentas", "bot_estado", "bot_fijar_orden", "bot_ordenes",
-                              "bot_pausar", "bot_sincronizacion", "bot_temas", "canal", "contar_muestras", "del_sistema", "devolver_adjuntos", "mover", "publicar_sistema", "quitar_adjuntos", "retirar_de_flujo", "retirar_muestras", "telegram", "telegram_activo", "temas"]
+                              "bot_pausar", "bot_sincronizacion", "bot_temas", "canal", "contar_muestras", "copias_telegram", "del_sistema", "devolver_adjuntos", "ingreso_telegram", "mover",
+                              "publicar_sistema", "quitar_adjuntos", "quitar_copia", "retirar_de_flujo", "retirar_muestras", "telegram", "telegram_activo", "temas"]
     with pytest.raises(AttributeError):
         c.publicar   # lo de dentro (con su sesión) no es parte del contrato
 

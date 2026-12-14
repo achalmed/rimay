@@ -11,6 +11,10 @@ campana (una mención, un directo) y los temas nuevos salen por su bandeja (`rim
 arrancar; y el puente de Telegram es suyo (su tarea de fondo, solo con TELEGRAM_TOKEN): lo que trae lo registra
 Qillqa por «registro.v1» con la cuenta de «identidad.v1».
 
+Las copias que el puente deja en el grupo también son suyas y se gobiernan desde Qillqa, no desde el cliente de
+Telegram (2026-12-07): «conversaciones.v1» ofrece `quitar_copia` (quitar allá la copia de un aviso sin tocarlo aquí) y
+`copias_telegram` (qué registros tienen copia en el grupo, para el indicador de las fichas y las listas).
+
 Desde R3: su configuración (servicios/rimay_config.py), su sesión y su base (servicios/rimay_db.py: con
 RIMAY_DATABASE_URL, la suya), su Base sin claves foráneas hacia Qillqa y sus ajustes (`rimay_ajustes`); las cuentas, por
 «identidad.v1» (también la ficha del WebSocket); las comisiones, por «catalogos.v1»; los archivos, con `tiqsi.web`.

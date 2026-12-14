@@ -10,6 +10,10 @@ El chat guarda, difunde y muestra; QUÉ dice el sistema lo compone Qillqa (servi
 - `actualizar(cambios)`: pone {texto, tarjeta} a mensajes del sistema y lo difunde en vivo;
 - `acuse(usuario_id, canal_id, mensaje_id)`: el aviso push llegó al dispositivo (✓✓), validado por la plataforma;
 - `telegram_activo()` y `telegram(texto)`: el puente con el grupo de Telegram es del chat (R2);
+- `ingreso_telegram(init_data)`: quién abrió la Mini App de Qillqa dentro de Telegram, según la firma
+  de su `initData` (2026-12-09); el token del bot es del puente, así que la firma se comprueba aquí;
+- `quitar_copia(mensaje_id)` y `copias_telegram(entidades)`: lo que Qillqa manda al grupo se gobierna desde Qillqa
+  (2026-12-07): quitar allá la copia de un aviso sin tocarlo aquí, y saber qué registros tienen copia en el grupo;
 - `bot_*`: el centro de control del bot que Qillqa muestra solo al administrador (estado, comprobación, pausa, permisos
   de las órdenes, cuentas vinculadas y temas; `control_bot.py`, 2026-11-14) y la sincronización (`bot_sincronizacion`:
   en qué sentido viaja el chat con el grupo y si viajan los archivos, 2026-11-21).
@@ -285,6 +289,89 @@ async def telegram(texto: str) -> bool:
     return await svc_telegram.enviar(texto)
 
 
+def ingreso_telegram(init_data: str, validez: int = 0) -> dict | None:
+    """Quién abrió la MINI APP de Qillqa dentro de Telegram, según la firma de su `initData` (2026-12-09,
+    `qillqa/docs/plataforma/propuesta-mini-app-telegram.md`) → {telegram_id, usuario, nombre, usuario_telegram,
+    start_param} o `None` si no es de fiar.
+
+    Vive aquí porque el token del bot es del puente, no de Qillqa: Qillqa pide, valida contra el token quien lo
+    tiene, y se queda con lo suyo (emitir la sesión). `usuario` es el `nombre_usuario` de Qillqa al que está
+    vinculada esa cuenta de Telegram, según `TELEGRAM_CUENTAS`, el mismo mapa con que el puente registra a nombre de
+    cada quien.
+
+    Devuelve `None`, y no una sesión de nadie, cuando la cuenta de Telegram no está vinculada: a diferencia de
+    `quien()`, que sin lista de autorizados deja pasar al grupo entero a nombre de la cuenta del puente, aquí hace
+    falta una persona concreta. Sin `TELEGRAM_CUENTAS` no entra nadie, que es lo que corresponde mientras la
+    vinculación viva en el `.env` (fase 4 de la propuesta: pasa a la base).
+    """
+    from time import time
+
+    from rimay import ingreso
+    from rimay import telegram as svc_telegram
+    from rimay.config import config
+
+    datos = ingreso.leer(init_data, config.telegram_token, int(time()), validez or ingreso.SEGUNDOS_VALIDEZ)
+    if datos is None:
+        return None
+    _, usuario = svc_telegram.quien(datos["telegram_id"], svc_telegram.cuentas_autorizadas(config.telegram_cuentas))
+    if not usuario:
+        return None
+    return {"telegram_id": datos["telegram_id"], "usuario": usuario, "nombre": datos["nombre"],
+            "usuario_telegram": datos["usuario_telegram"], "start_param": datos["start_param"]}
+
+
+# --- las copias del grupo, gobernadas desde Qillqa (2026-12-07, Edison, tras el «Delete all from Qillqa» de Telegram
+# Desktop que se llevó todas las copias del bot): quitar una y saber quién tiene copia se hace desde la ficha del
+# registro, no desde el cliente de Telegram. El aviso nace y vive en Qillqa; la copia del grupo es solo su reflejo.
+
+
+async def quitar_copia(mensaje_id: int) -> dict:
+    """Quita del grupo de Telegram la copia del aviso del SISTEMA `mensaje_id`, sin borrarlo ni retirarlo en Qillqa (el
+    aviso sigue en el chat; solo desaparece del grupo) → {quitado, motivo}. `quitado` es verdadero cuando la copia dejó
+    de ser un aviso allá: borrada, o reducida a una línea sobria cuando Telegram ya no deja borrarla (pasadas 48 horas
+    sin ser administrador). `motivo` dice en una frase qué pasó: con `quitado` falso, por qué no se pudo (no tenía
+    copia, el bot está en pausa, Telegram la rechazó). Es una orden puntual de una persona sobre un mensaje concreto:
+    NO depende de «Borrar también en Telegram», que gobierna la sincronización automática."""
+    from rimay import telegram as svc_telegram
+
+    return await svc_telegram.quitar_copia(int(mensaje_id))
+
+
+def ficha_copia(entidad: str, mensaje_id: int, canal_id: int, tema: str, copia: dict, creado_en) -> dict:
+    """La fila del indicador para un aviso con copia en el grupo (puro). `enviado_en`: cuándo salió la copia (lo sella
+    `telegram.con_salida` desde el 2026-12-07; en las copias de antes, cuando nació el aviso, que es el mismo instante
+    salvo un reintento). `quitado_en`: None mientras la copia siga en el grupo."""
+    def iso(v):
+        if not v:
+            return None
+        return v.isoformat() if hasattr(v, "isoformat") else str(v)
+
+    c = dict(copia or {})
+    return {"entidad": entidad or "", "mensaje_id": mensaje_id, "canal_id": canal_id, "tema": tema or "",
+            "copia_id": c.get("id"), "enviado_en": iso(c.get("enviado_en")) or iso(creado_en),
+            "quitado_en": iso(c.get("quitado_en"))}
+
+
+async def copias_telegram(entidades: list[str]) -> list[dict]:
+    """De qué avisos del SISTEMA de esas entidades («entrada:12», «doc:3», «evento:233») hay copia en el grupo de
+    Telegram → [{entidad, mensaje_id, canal_id, tema, copia_id, enviado_en, quitado_en}], en el orden del chat; `tema`
+    es el nombre del tema en que vive el aviso (el mismo tema del grupo). Una copia que se quitó desde la ficha sigue
+    en la lista con su `quitado_en`: así el indicador distingue «nunca salió» (no sale en la lista) de «salió y se
+    quitó». Lo retirado en Qillqa no sale: su copia se va con él.
+    TODA la lista se resuelve en UNA consulta, porque Qillqa pinta con esto fichas y listas de decenas de filas."""
+    claves = list(dict.fromkeys(str(e).strip() for e in (entidades or []) if str(e).strip()))
+    if not claves:
+        return []
+    consulta = (select(Mensaje.entidad, Mensaje.id, Mensaje.canal_id, Mensaje.telegram, Mensaje.creado_en, Canal.nombre)
+                .join(Canal, Canal.id == Mensaje.canal_id, isouter=True)
+                .where(Mensaje.entidad.in_(claves), Mensaje.autor_id.is_(None), Mensaje.eliminado_en.is_(None),
+                       Mensaje.telegram["id"].astext.isnot(None))
+                .order_by(Mensaje.id))
+    async with SesionRimay() as sesion:
+        filas = (await sesion.execute(consulta)).all()
+    return [ficha_copia(entidad, mid, cid, nombre, copia, creado) for entidad, mid, cid, copia, creado, nombre in filas]
+
+
 # --- el centro de control del bot (2026-11-14, Edison: «controlar todo lo posible del bot desde Qillqa») ---------------
 # Solo para el administrador: Qillqa lo exige en su API (`app/api/bot.py`). Leer no llama a Telegram salvo `bot_comprobar`.
 
@@ -452,6 +539,10 @@ class _Superficie:
 
 CONVERSACIONES_V1 = _Superficie("conversaciones.v1", ("canal", "del_sistema", "publicar_sistema", "actualizar", "acuse",
                                                        "telegram_activo", "telegram", "retirar_de_flujo", "mover",
+                                                       # Quién abrió la Mini App de Qillqa (2026-12-09).
+                                                       "ingreso_telegram",
+                                                       # Las copias del grupo, desde la ficha del registro (2026-12-07).
+                                                       "quitar_copia", "copias_telegram",
                                                        "retirar_muestras", "contar_muestras", "temas",
                                                        # El centro de control del bot (2026-11-14).
                                                        "bot_estado", "bot_comprobar", "bot_pausar", "bot_ordenes",

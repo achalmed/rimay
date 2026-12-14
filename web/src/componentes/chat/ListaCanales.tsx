@@ -8,8 +8,11 @@
  * arriba las conversaciones y las personas por su nombre, filtradas aquí mismo sin tildes ni
  * mayúsculas (`mensajes.ts::coincidenConversaciones`); con dos letras o más, debajo, los mensajes
  * de `GET /api/chat/buscar`. Pulsar un mensaje abre el canal en ese mensaje; una persona sin
- * directo, su directo (se crea si no existe). A la izquierda de la búsqueda,
- * la foto propia lleva a «Mi perfil» (2026-10-12), como en Telegram.
+ * directo, su directo (se crea si no existe). La foto propia lleva a «Mi perfil» (2026-10-12), como en Telegram.
+ *
+ * El mosaico (2026-12-13): la lista es una ficha con su franja propia («Chat», cuántas conversaciones y cuánto hay sin
+ * leer; a la derecha la foto propia y «Nueva conversación», redondo), el buscador debajo, y la conversación ELEGIDA en
+ * tinta: es la pieza en tinta de la pantalla. Las demás filas responden con un velo.
  *
  * Temas por sección (2026-10-13): los temas del equipo van agrupados en secciones plegables
  * (Equipo, Documentos, Agenda, Legislativo, Prensa y medios, Representación y las que cree quien
@@ -22,7 +25,6 @@ import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router'
 import Badge from '@mui/material/Badge'
 import Box from '@mui/material/Box'
-import Button from '@mui/material/Button'
 import ButtonBase from '@mui/material/ButtonBase'
 import Fab from '@mui/material/Fab'
 import IconButton from '@mui/material/IconButton'
@@ -36,7 +38,7 @@ import ExpandMoreIcon from '@mui/icons-material/ExpandMore'
 import ForumOutlinedIcon from '@mui/icons-material/ForumOutlined'
 import BookmarkBorderOutlinedIcon from '@mui/icons-material/BookmarkBorderOutlined'
 import SearchIcon from '@mui/icons-material/Search'
-import { Desplazable, api, Pieza, PALETA } from '@qillqa/tiqsi'
+import { BotonRedondo, Desplazable, FranjaTitulo, VacioFicha, api, filaElegida, filaVelo, Pieza, PALETA } from '@qillqa/tiqsi'
 import AvatarCanal from './AvatarCanal'
 import AvatarPersona from './Avatar'
 import { coincidenConversaciones, fechaCorta, secciones, vistaPrevia, type Canal, type Mensaje, type PersonaEquipo, type Tema } from './mensajes'
@@ -78,7 +80,7 @@ function SeccionTemas({ categoria, temas, noLeidos, actual, yo, miId, alElegir }
       <ButtonBase onClick={alternar} aria-expanded={abierta} sx={{ display: 'flex', width: '100%', alignItems: 'center', gap: 0.75, px: 2, pt: 1.1, pb: 0.5, textAlign: 'left' }}>
         <Typography component="h3" sx={{ fontSize: 12, fontWeight: 700, letterSpacing: 0.4, textTransform: 'uppercase', color: PALETA.textoTenue }}>{categoria}</Typography>
         <Typography component="span" sx={{ fontSize: 12, color: PALETA.textoTenue, flex: 1 }}>{temas.length}</Typography>
-        {!abierta && noLeidos > 0 && <Box component="span" sx={{ fontSize: 11, fontWeight: 700, lineHeight: '18px', minWidth: 18, px: 0.6, borderRadius: 9, textAlign: 'center', bgcolor: 'primary.main', color: 'primary.contrastText' }}>{noLeidos > 99 ? '99+' : noLeidos}</Box>}
+        {!abierta && noLeidos > 0 && <Box component="span" sx={CONTADOR}>{noLeidos > 99 ? '99+' : noLeidos}</Box>}
         <ExpandMoreIcon sx={{ fontSize: 18, color: PALETA.textoTenue, transform: abierta ? 'rotate(180deg)' : 'none', transition: 'transform .15s' }} />
       </ButtonBase>
       {abierta && temas.map((t) => (
@@ -117,6 +119,19 @@ function Seccion({ titulo, children }: { titulo: string; children: React.ReactNo
   )
 }
 
+/** El contador de lo no leído: el mismo en cada fila, alineado a la derecha bajo la hora. */
+const CONTADOR = {
+  fontSize: 11, fontWeight: 700, lineHeight: '20px', height: 20, minWidth: 20, px: 0.75, borderRadius: 10, textAlign: 'center', fontVariantNumeric: 'tabular-nums',
+  bgcolor: 'primary.main', color: 'primary.contrastText', flexShrink: 0,
+} as const
+
+/** Sobre la fila elegida (tinta) el contador se invierte: papel con letra de tinta. */
+const CONTADOR_SOBRE_TINTA = { ...CONTADOR, bgcolor: 'background.paper', color: 'text.primary' } as const
+/** El punto de «en línea»: su anillo es del color de lo que tiene debajo (papel, o tinta en la fila elegida). */
+const puntoEnLinea = (activa: boolean) => ({
+  '& .MuiBadge-badge': { bgcolor: PALETA.exito, width: 10, height: 10, borderRadius: 5, boxShadow: (t: { palette: { text: { primary: string }; background: { paper: string } } }) => `0 0 0 2px ${activa ? t.palette.text.primary : t.palette.background.paper}` },
+})
+
 function Fila({ c, activa, enLinea, yo, miId, hijo, alElegir }: { c: Canal; activa: boolean; enLinea?: boolean; yo: string | null; miId: number | null; hijo?: boolean; alElegir: () => void }) {
   const conNoLeidos = c.no_leidos > 0
   const tamano = hijo ? 32 : 44
@@ -125,23 +140,22 @@ function Fila({ c, activa, enLinea, yo, miId, hijo, alElegir }: { c: Canal; acti
       onClick={alElegir}
       aria-current={activa ? 'true' : undefined}
       sx={{
-        display: 'flex', width: '100%', textAlign: 'left', alignItems: 'center', gap: 1.5, pr: 1.5, pl: hijo ? 4.5 : 1.5, py: hijo ? 0.6 : 1,
-        bgcolor: activa ? PALETA.guindaSuave : 'transparent',
-        '&:hover': { bgcolor: activa ? PALETA.guindaSuave : PALETA.superficieTenue },
+        ...FILA_LISTA, pl: hijo ? 3.75 : 0.75, py: hijo ? 0.6 : 0.9,
+        ...(activa ? filaElegida : filaVelo),
       }}
     >
-      <Badge overlap="circular" variant="dot" anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }} invisible={!enLinea} sx={{ '& .MuiBadge-badge': { bgcolor: PALETA.exito, boxShadow: `0 0 0 2px ${PALETA.superficie}`, width: 10, height: 10, borderRadius: 5 } }}>
+      <Badge overlap="circular" variant="dot" anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }} invisible={!enLinea} sx={puntoEnLinea(activa)}>
         <AvatarCanal canal={c} miId={miId} tamano={tamano} />
       </Badge>
       <Box sx={{ minWidth: 0, flex: 1 }}>
         <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 1 }}>
-          <Typography noWrap sx={{ fontSize: hijo ? 14 : 16, fontWeight: conNoLeidos ? 700 : 400, flex: 1, minWidth: 0 }}>{c.nombre}</Typography>
-          {c.ultimo && <Typography variant="caption" sx={{ flexShrink: 0, fontSize: 12, color: conNoLeidos ? 'primary.main' : PALETA.textoTenue, fontWeight: conNoLeidos ? 700 : 400 }}>{fechaCorta(c.ultimo.creado_en)}</Typography>}
+          <Typography noWrap sx={{ fontSize: hijo ? 14 : 16, lineHeight: 1.3, fontWeight: conNoLeidos ? 600 : 400, flex: 1, minWidth: 0 }}>{c.nombre}</Typography>
+          {c.ultimo && <Typography variant="caption" className={conNoLeidos ? undefined : 'fila-tenue'} sx={{ flexShrink: 0, fontSize: 12, lineHeight: 1.3, fontVariantNumeric: 'tabular-nums', color: conNoLeidos ? 'text.primary' : PALETA.textoTenue, fontWeight: conNoLeidos ? 600 : 400 }}>{fechaCorta(c.ultimo.creado_en)}</Typography>}
         </Box>
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mt: 0.1 }}>
-          <Typography noWrap sx={{ flex: 1, minWidth: 0, fontSize: 13, color: conNoLeidos ? 'text.primary' : 'text.secondary' }}>{vistaPrevia(c, yo)}</Typography>
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mt: 0.25, minHeight: 20 }}>
+          <Typography noWrap className={conNoLeidos ? undefined : 'fila-tenue'} sx={{ flex: 1, minWidth: 0, fontSize: 13, lineHeight: '20px', color: conNoLeidos ? 'text.primary' : 'text.secondary' }}>{vistaPrevia(c, yo)}</Typography>
           {conNoLeidos && (
-            <Box component="span" sx={{ fontSize: 11, fontWeight: 700, lineHeight: '20px', minWidth: 20, px: 0.75, borderRadius: 10, textAlign: 'center', bgcolor: 'primary.main', color: 'primary.contrastText', flexShrink: 0 }}>
+            <Box component="span" aria-label={`${c.no_leidos} sin leer`} sx={activa ? CONTADOR_SOBRE_TINTA : CONTADOR}>
               {c.no_leidos > 99 ? '99+' : c.no_leidos}
             </Box>
           )}
@@ -150,6 +164,12 @@ function Fila({ c, activa, enLinea, yo, miId, hijo, alElegir }: { c: Canal; acti
     </ButtonBase>
   )
 }
+
+/** Una fila de la lista: un recuadro con aire a los lados y esquinas suaves (la activa y la que se señala se ven como
+ *  una pieza, no como una franja de borde a borde). */
+const FILA_LISTA = {
+  display: 'flex', width: 'calc(100% - 12px)', mx: 0.75, pr: 0.75, textAlign: 'left', alignItems: 'center', gap: 1.5, borderRadius: '14px',
+} as const
 
 /** El tema «Comisiones» con sus canales plegados; se abre solo si una comisión tiene no leídos o está abierta. */
 function Comisiones({ t, actual, yo, miId, alElegir }: { t: Tema; actual: number | null; yo: string | null; miId: number | null; alElegir: (id: number) => void }) {
@@ -163,7 +183,7 @@ function Comisiones({ t, actual, yo, miId, alElegir }: { t: Tema; actual: number
     <Box sx={{ pb: 0.5 }}>
       <ButtonBase onClick={() => setAbierto((v) => !v)} aria-expanded={abierto} sx={{ display: 'flex', width: '100%', alignItems: 'center', gap: 0.5, px: 2, pt: 1.25, pb: 0.25, textAlign: 'left' }}>
         <Typography component="h3" sx={{ flex: 1, fontSize: 12, fontWeight: 700, letterSpacing: 0.4, textTransform: 'uppercase', color: PALETA.textoTenue }}>Comisiones</Typography>
-        {!abierto && sinLeer > 0 && <Box component="span" sx={{ fontSize: 11, fontWeight: 700, lineHeight: '18px', minWidth: 18, px: 0.6, borderRadius: 9, textAlign: 'center', bgcolor: 'primary.main', color: 'primary.contrastText' }}>{sinLeer}</Box>}
+        {!abierto && sinLeer > 0 && <Box component="span" sx={CONTADOR}>{sinLeer}</Box>}
         <ExpandMoreIcon sx={{ fontSize: 18, color: PALETA.textoTenue, transform: abierto ? 'rotate(180deg)' : 'none', transition: 'transform .15s' }} />
       </ButtonBase>
       <Fila c={t.canal} activa={t.canal.id === actual} yo={yo} miId={miId} alElegir={() => alElegir(t.canal.id)} />
@@ -201,6 +221,8 @@ export default function ListaCanales({ canales, actual, equipo, miId, alElegir, 
   // El chat de uno mismo (clave «u:X-u:X») sale de la lista de directos: va fijo arriba como «Mis notas».
   const notas = canales?.find((c) => c.clase === 'directo' && miId != null && c.clave === `u:${miId}-u:${miId}`) ?? null
   const s = canales ? secciones(canales.filter((c) => c !== notas)) : null
+  // Lo sin leer de toda la lista (la misma suma que hacen los contadores de las filas).
+  const sinLeer = (canales ?? []).reduce((n, c) => n + (c.no_leidos > 0 ? c.no_leidos : 0), 0)
   const buscandoTexto = q.trim().length > 0
   // Lo que coincide por nombre, en el cliente y al instante; los mensajes del servidor, debajo.
   const hallados = useMemo(
@@ -210,26 +232,37 @@ export default function ListaCanales({ canales, actual, equipo, miId, alElegir, 
 
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, bgcolor: 'background.paper', position: 'relative' }}>
-      <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, px: 1.25, py: 1, borderBottom: '1px solid', borderColor: 'divider', flexShrink: 0 }}>
-        <IconButton onClick={() => navegar('/perfil')} aria-label="Mi perfil" title="Mi perfil" sx={{ p: 0.25, flexShrink: 0 }}>
-          <AvatarPersona id={miId} nombre={yo || '·'} tamano={34} />
-        </IconButton>
-        <TextField
-          size="small"
-          fullWidth
-          placeholder="Buscar"
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-          inputProps={{ 'aria-label': 'Buscar conversaciones, personas y mensajes', enterKeyHint: 'search' }}
-          InputProps={{
-            startAdornment: <InputAdornment position="start"><SearchIcon fontSize="small" sx={{ color: PALETA.textoTenue }} /></InputAdornment>,
-            endAdornment: q ? <InputAdornment position="end"><IconButton size="small" aria-label="Limpiar" onClick={() => setQ('')} sx={{ [TACTIL]: { width: 40, height: 40, mr: -1 } }}><ClearIcon sx={{ fontSize: 16, [TACTIL]: { fontSize: 22 } }} /></IconButton></InputAdornment> : undefined,
-          }}
-          sx={{ '& input': { fontSize: { xs: 16, md: 14 }, py: 0.9 }, '& .MuiOutlinedInput-root': { borderRadius: 999, bgcolor: PALETA.fondo, '& fieldset': { borderColor: 'transparent' }, '&.Mui-focused fieldset': { borderWidth: 1 } } }}
-        />
-        <Button variant={secundario ? 'outlined' : 'contained'} size="small" disableElevation startIcon={<AddCommentOutlinedIcon />} onClick={alNuevo} sx={{ whiteSpace: 'nowrap', flexShrink: 0, borderRadius: 999, display: { xs: 'none', sm: 'inline-flex' } }}>
-          Nuevo
-        </Button>
+      {/* La franja de la lista: el nombre del módulo con sus cifras y, a la derecha, la foto propia y «Nueva conversación».
+          Con una conversación abierta, la acción rellena es la de su caja de escritura y esta va delineada. */}
+      <Box sx={{ px: { xs: 1.5, md: 1.75 }, pt: { xs: 1.25, md: 1.5 }, pb: 1, flexShrink: 0 }}>
+        <FranjaTitulo plana titulo="Chat" vacio={canales === null ? 'Cargando…' : 'Sin conversaciones todavía'}
+          contexto={[
+            { n: canales?.length ?? 0, texto: 'conversaciones', uno: 'conversación' },
+            { n: sinLeer, texto: 'sin leer' },
+          ]}
+          sx={{ flexDirection: 'row', alignItems: 'center', gap: 1, px: 0, py: 0, '& h2': { fontSize: { xs: 26, md: 30 } } }}>
+          <IconButton onClick={() => navegar('/perfil')} aria-label="Mi perfil" title="Mi perfil" sx={{ p: 0.25, flexShrink: 0 }}>
+            <AvatarPersona id={miId} nombre={yo || '·'} tamano={36} />
+          </IconButton>
+          <BotonRedondo titulo="Nueva conversación" alPulsar={alNuevo} relleno={!secundario} sx={{ display: { xs: 'none', sm: 'inline-flex' } }}>
+            <AddCommentOutlinedIcon />
+          </BotonRedondo>
+        </FranjaTitulo>
+        <Box sx={{ mt: 1.25 }}>
+          <TextField
+            size="small"
+            fullWidth
+            placeholder="Buscar"
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            inputProps={{ 'aria-label': 'Buscar conversaciones, personas y mensajes', enterKeyHint: 'search' }}
+            InputProps={{
+              startAdornment: <InputAdornment position="start"><SearchIcon fontSize="small" sx={{ color: PALETA.textoTenue }} /></InputAdornment>,
+              endAdornment: q ? <InputAdornment position="end"><IconButton size="small" aria-label="Limpiar" onClick={() => setQ('')} sx={{ [TACTIL]: { width: 40, height: 40, mr: -1 } }}><ClearIcon sx={{ fontSize: 16, [TACTIL]: { fontSize: 22 } }} /></IconButton></InputAdornment> : undefined,
+            }}
+            sx={{ '& input': { fontSize: { xs: 16, md: 14 }, py: 0.9 }, '& .MuiOutlinedInput-root': { borderRadius: 999, bgcolor: PALETA.fondo, transition: 'background-color 150ms, box-shadow 150ms', '& fieldset': { borderColor: 'transparent' }, '&:hover fieldset': { borderColor: PALETA.borde }, '&.Mui-focused': { bgcolor: 'background.paper', boxShadow: `0 0 0 3px ${PALETA.veloMedio}` }, '&.Mui-focused fieldset': { borderWidth: 1, borderColor: 'primary.main' } } }}
+          />
+        </Box>
       </Box>
       {buscando && <LinearProgress />}
       <Pieza pieza="push.Invitacion" />
@@ -244,8 +277,8 @@ export default function ListaCanales({ canales, actual, equipo, miId, alElegir, 
             {alDirecto && hallados.personas.length > 0 && (
               <Seccion titulo="Personas">
                 {hallados.personas.map((p) => (
-                  <ButtonBase key={p.id} onClick={() => alDirecto(p.id)} sx={{ display: 'flex', width: '100%', textAlign: 'left', alignItems: 'center', gap: 1.5, px: 1.5, py: 1, '&:hover': { bgcolor: PALETA.superficieTenue } }}>
-                    <Badge overlap="circular" variant="dot" anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }} invisible={!p.en_linea} sx={{ '& .MuiBadge-badge': { bgcolor: PALETA.exito, boxShadow: `0 0 0 2px ${PALETA.superficie}`, width: 10, height: 10, borderRadius: 5 } }}>
+                  <ButtonBase key={p.id} onClick={() => alDirecto(p.id)} sx={{ ...FILA_LISTA, ...filaVelo, pl: 0.75, py: 0.9 }}>
+                    <Badge overlap="circular" variant="dot" anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }} invisible={!p.en_linea} sx={puntoEnLinea(false)}>
                       <AvatarPersona id={p.id} nombre={p.nombre} tamano={44} />
                     </Badge>
                     <Box sx={{ minWidth: 0, flex: 1 }}>
@@ -262,7 +295,7 @@ export default function ListaCanales({ canales, actual, equipo, miId, alElegir, 
                   <Typography variant="caption" color="text.secondary" sx={{ display: 'block', px: 2, py: 0.75 }}>Sin mensajes con ese texto.</Typography>
                 )}
                 {resultados.map((m) => (
-                  <ButtonBase key={m.id} onClick={() => alAbrirMensaje(m.canal_id, m.id)} sx={{ display: 'block', width: '100%', textAlign: 'left', px: 2, py: 1, borderBottom: '1px solid', borderColor: 'divider', '&:hover': { bgcolor: PALETA.superficieTenue } }}>
+                  <ButtonBase key={m.id} onClick={() => alAbrirMensaje(m.canal_id, m.id)} sx={{ ...FILA_LISTA, ...filaVelo, display: 'block', px: 1.25, py: 0.9 }}>
                     <Typography variant="caption" color="text.secondary" noWrap component="div">
                       {nombreCanal(m.canal_id) || 'Canal'} · {m.autor} · {fechaCorta(m.creado_en)}
                     </Typography>
@@ -278,20 +311,17 @@ export default function ListaCanales({ canales, actual, equipo, miId, alElegir, 
         ) : canales === null ? (
           <LinearProgress />
         ) : canales.length === 0 ? (
-          <Box sx={{ p: 3, textAlign: 'center' }}>
-            <ForumOutlinedIcon sx={{ fontSize: 40, color: PALETA.apagado }} />
-            <Typography variant="body2" color="text.secondary">Sin conversaciones. Pulse «Nuevo» para empezar.</Typography>
-          </Box>
+          <VacioFicha icono={<ForumOutlinedIcon />} titulo="Sin conversaciones" texto="Empiece una con «Nueva conversación»." sx={{ py: 4 }} />
         ) : (
           <>
             {alNotas && miId != null && (
-              <ButtonBase onClick={alNotas} aria-current={notas && notas.id === actual ? 'true' : undefined} sx={{ display: 'flex', width: '100%', alignItems: 'center', gap: 1.5, px: 1.5, py: 1, textAlign: 'left', bgcolor: notas && notas.id === actual ? PALETA.veloMedio : 'transparent', '&:hover': { bgcolor: 'action.hover' } }}>
+              <ButtonBase onClick={alNotas} aria-current={notas && notas.id === actual ? 'true' : undefined} sx={{ ...FILA_LISTA, pl: 0.75, py: 0.9, mt: 0.25, ...(notas && notas.id === actual ? filaElegida : filaVelo) }}>
                 <Box sx={{ width: 44, height: 44, borderRadius: '50%', bgcolor: PALETA.superficieMedia, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'primary.main', flexShrink: 0 }}><BookmarkBorderOutlinedIcon /></Box>
                 <Box sx={{ flex: 1, minWidth: 0 }}>
-                  <Typography sx={{ fontWeight: 600, fontSize: 14 }} noWrap>Mis notas</Typography>
-                  <Typography variant="body2" color="text.secondary" noWrap>{notas?.ultimo?.texto || 'Lo que quiera guardar para usted'}</Typography>
+                  <Typography sx={{ fontSize: 16, lineHeight: 1.3 }} noWrap>Mis notas</Typography>
+                  <Typography noWrap className="fila-tenue" sx={{ fontSize: 13, lineHeight: '20px', mt: 0.25, color: 'text.secondary' }}>{notas?.ultimo?.texto || 'Lo que quiera guardar para usted'}</Typography>
                 </Box>
-                {notas && notas.no_leidos > 0 && <Box sx={{ minWidth: 20, height: 20, px: 0.75, borderRadius: 10, bgcolor: 'primary.main', color: 'primary.contrastText', fontSize: 12, fontWeight: 700, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>{notas.no_leidos}</Box>}
+                {notas && notas.no_leidos > 0 && <Box component="span" sx={notas.id === actual ? CONTADOR_SOBRE_TINTA : CONTADOR}>{notas.no_leidos}</Box>}
               </ButtonBase>
             )}
             {s!.directos.length > 0 && (
@@ -320,7 +350,9 @@ export default function ListaCanales({ canales, actual, equipo, miId, alElegir, 
           </>
         )}
       </Desplazable>
-      <Fab aria-label="Nueva conversación" onClick={alNuevo} sx={{ position: 'absolute', right: 16, bottom: 16, display: { xs: 'inline-flex', sm: 'none' }, boxShadow: PALETA.sombraFlotante }}>
+      {/* Dentro de Qillqa, en el celular, crear está al centro de su barra inferior: el anfitrión apaga este botón con
+          `--qillqa-crear-al-centro` (2026-12-13). Corriendo solo, se ve como siempre. */}
+      <Fab aria-label="Nueva conversación" onClick={alNuevo} sx={{ position: 'absolute', right: 16, bottom: 16, display: { xs: 'var(--qillqa-crear-al-centro, inline-flex)', sm: 'none' }, boxShadow: PALETA.sombraFlotante }}>
         <AddCommentOutlinedIcon />
       </Fab>
     </Box>

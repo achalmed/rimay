@@ -127,7 +127,17 @@ def _mesa():
 
 
 def _enlace(ctx: Contexto, n: int) -> str:
-    return f'<a href="{f.e(ctx.base)}/ir?a=entrada:{n}">Abrir en Qillqa</a>' if ctx.base else ""
+    """El enlace a un recibido: con la MINI APP declarada abre Qillqa DENTRO de Telegram, y si no, la web de siempre
+    (2026-12-09, `qillqa/docs/plataforma/propuesta-mini-app-telegram.md`). Sigue siendo un enlace del texto: en los
+    mensajes no hay botones (2026-11-10 y 2026-12-07). Los otros cinco sitios que escriben esta misma línea se
+    centralizan aquí en la fase 3 de la propuesta."""
+    from rimay.config import config
+    from rimay.telegram import enlace_de_entidad, nombre_del_bot
+
+    if not ctx.base:
+        return ""
+    url = enlace_de_entidad(f"entrada:{n}", ctx.base.rstrip("/"), nombre_del_bot(), config.telegram_mini_app)
+    return f'<a href="{f.e(url or "")}">Abrir en Qillqa</a>' if url else ""
 
 
 def _numero_y_resto(args: str) -> tuple[int | None, str]:

@@ -223,6 +223,8 @@ def test_el_bucle_despacha_los_botones_hz_a_la_herramienta(monkeypatch):
     monkeypatch.setattr(tg, "_guardar_offset", nada)
     monkeypatch.setattr(tg, "sincronizar_temas", nada)
     monkeypatch.setattr(tg, "registrar_ordenes", nada)
+    monkeypatch.setattr(tg, "poner_boton_de_menu", nada)
+    monkeypatch.setattr(tg, "anclar_acceso", nada)
     pulsados, copiados = [], []
 
     async def al_pulsar(c):

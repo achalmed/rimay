@@ -6,6 +6,63 @@ estado: activo
 
 ## [Unreleased]
 
+- **El Chat toma las superficies del mosaico** (2026-12-13, el lenguaje del Inicio de Qillqa): la lista de conversaciones
+  lleva su franja con el título, el buscador y «Nuevo» (ahora un botón redondo con su nombre al pasar el cursor), la
+  conversación elegida queda en tinta y la conversación abierta va en su ficha.
+
+- **Chat: respuestas rápidas, panel de la conversación y mejor presentación** (2026-12-13, Edison: mejora visual e
+  interactiva del Chat). Sobre el cuadro de escribir, una fila de frases frecuentes que se desplaza: tocar una la pone
+  en el cuadro, no la envía; se editan, se guardan en el equipo (`qillqa_chat_respuestas`) y se ocultan desde «+» o
+  desde el botón de la fila (`rapidas.ts`, `RespuestasRapidas.tsx`); solo aparece con el cuadro vacío. Bajo el cuadro,
+  en escritorio, la pista «Intro envía · Mayús + Intro, salto de línea». Desde 1280 px la conversación tiene su panel
+  al costado (`PanelConversacion.tsx`): retrato, nombre, cargo, en línea, «Ver la ficha», lo vinculado, integrantes del
+  grupo, archivos y enlaces recientes (un archivo lleva a su mensaje); se recoge y se recuerda con la pieza común de
+  Tiqsi, y reemplaza a la tercera columna que solo salía con una entidad vinculada. En el celular y en un panel angosto
+  de la vista dividida, la ficha sigue siendo ventana. El mensaje nuevo entra suave (sin movimiento si el equipo lo
+  pide), lo propio de solo texto va en tinta y lo ajeno en superficie, los días se separan con más aire, la lista
+  alinea hora, contador y última línea, el cuadro y el buscador muestran el foco, y los nombres de quien escribe se
+  leen en oscuro (`letraDePersona`, contraste probado). El envío no cambia.
+- **La Semana de representación tiene su aviso vivo por actividad** (2026-12-11): el flujo `representacion` guarda un
+  solo aviso por actividad de la Agenda en ese tema (recordatorio, reprogramación y cambio de estado reemplazan al
+  anterior), sin tocar los demás avisos de la Semana (`FLUJO_SOLO_DE`, `en_flujo`).
+- **Chat: lo vinculado se oculta** (2026-12-11, Edison: «ocultar y mostrar secciones… en todos los módulos»): el panel de la entidad vinculada a la conversación se recoge con su
+  flecha y vuelve con la pestaña del borde.
+  Cada elección se recuerda en el equipo; la pieza común es `usePanelRecogido`, `BotonRecoger` y `PestanaPanel` de Tiqsi
+  (`tiqsi/web/src/recoger.tsx`). Solo en escritorio.
+- **El grupo tiene anclado un mensaje que abre Qillqa** (2026-12-09, Edison: «Sí, ancla el mensaje»). En un grupo
+  Telegram no da botón de menú a ningún bot, así que la entrada fija a la Mini App es un mensaje anclado en el General,
+  con el enlace `t.me/<bot>/<app>` escrito y su vista previa (que es de Telegram), sin botón de mensaje. Lo gobierna
+  `TELEGRAM_MINI_APP`, igual que el botón del chat privado: declarada, el puente lo publica y lo ancla sin notificar
+  UNA vez (`anclar_acceso`, su id queda en el ajuste `telegram_acceso`); en cada arranque solo comprueba que siga ahí
+  y con el texto de hoy, y lo publica de nuevo si alguien lo borró. Si alguien lo desancla, así se queda: quien lo
+  quitó manda, y el grupo no recibe un «fijó un mensaje» a cada reinicio. Al retirar la variable el mensaje se
+  desancla y se borra (o queda en una línea sin enlace si Telegram ya no deja borrarlo). Sin Mini App y sin mensaje
+  publicado el puente no llama a Telegram. Respeta la pausa del centro del bot.
+- **El chat privado con el bot tiene el botón «Qillqa»** (2026-12-09, Edison, al abrir la Mini App por primera vez en
+  el grupo de prueba: «el botón debe estar aquí, el botón de inicio», señalando el sitio a la izquierda del campo de
+  texto). Ese sitio es el botón de menú del chat y Telegram solo lo ofrece en el chat PRIVADO con el bot; en un grupo
+  no lo ocupa ningún bot. Con `TELEGRAM_MINI_APP` declarada el puente lo pone al arrancar (`poner_boton_de_menu`) y
+  abre el mismo enlace `t.me/<bot>/<app>` de «Abrir en Qillqa»; al retirar la variable vuelve al menú «/» de siempre,
+  sin ir a @BotFather. Sin Mini App declarada el puente solo mira y no escribe. No es un botón de mensaje: las
+  decisiones del 2026-11-10 y del 2026-12-07 siguen en pie. A cambio, en el chat privado el menú «/» deja de tener su
+  botón (las órdenes siguen saliendo al escribir «/»).
+- **Las copias del grupo de Telegram se gobiernan desde Qillqa** (2026-12-07, Edison, tras el «Delete all from Qillqa»
+  de Telegram Desktop: una secretaria quiso quitar UN aviso del bot y esa casilla de moderación se llevó todas sus
+  copias, de todos los temas). Ese menú es de Telegram y no se puede cambiar, así que la orden se da desde la ficha del
+  registro. «conversaciones.v1» suma dos operaciones:
+  - `quitar_copia(mensaje_id)` → `{quitado, motivo}`: saca del grupo la copia de un aviso del SISTEMA sin borrarlo ni
+    retirarlo en Qillqa (el aviso sigue vivo en el chat; solo desaparece del grupo). Borra el mensaje y sus archivos; lo
+    que Telegram ya no deja borrar (pasadas 48 horas y el bot sin ser administrador) queda reducido a una línea sobria,
+    como la limpieza de siempre. NO depende de «Borrar también en Telegram» (apagado en producción, y así sigue): es una
+    orden puntual de una persona sobre un mensaje concreto, no la sincronización automática. La copia queda anotada con
+    `quitado_en` sin perder el resto, para distinguir «nunca salió» de «salió y se quitó»; `motivo` cuenta en una frase
+    qué pasó (no tenía copia, el bot está en pausa, Telegram la rechazó).
+  - `copias_telegram(entidades)` → `[{entidad, mensaje_id, canal_id, tema, copia_id, enviado_en, quitado_en}]`: de qué
+    registros hay copia en el grupo, para el indicador de las fichas y las listas. Toda la lista en UNA consulta.
+  Desde ahora cada copia sella cuándo salió (`telegram.enviado_en`, solo la primera vez); las de antes valen por la
+  fecha del aviso. El paso «borra o deja una línea» es ahora uno solo (`telegram._sacar_del_grupo`), compartido con el
+  retiro de avisos reemplazados; lo que borra una persona conserva su propio camino.
+
 - **/vencimientos dice lo que venció de verdad** (2026-11-25): la fecha y el «vencido» son los de la Mesa de Partes; lo que
   solo pasó un plazo sugerido va al pie, como demora.
 
