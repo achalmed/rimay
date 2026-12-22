@@ -43,7 +43,7 @@ def test_el_contrato_del_chat_solo_ofrece_lo_suyo():
     c = rimay_contrato.CONVERSACIONES_V1
     assert sorted(dir(c)) == ["actualizar", "acuse", "adjuntos_viejos", "archivos_huerfanos", "bot_comprobar", "bot_cuentas", "bot_estado", "bot_fijar_orden", "bot_ordenes",
                               "bot_pausar", "bot_sincronizacion", "bot_temas", "canal", "contar_muestras", "copias_telegram", "del_sistema", "devolver_adjuntos", "ingreso_telegram", "mover",
-                              "publicar_sistema", "quitar_adjuntos", "quitar_copia", "retirar_de_flujo", "retirar_muestras", "telegram", "telegram_activo", "temas"]
+                              "publicar_sistema", "quitar_adjuntos", "quitar_copia", "reenviar_copia", "retirar_de_flujo", "retirar_muestras", "telegram", "telegram_activo", "temas"]
     with pytest.raises(AttributeError):
         c.publicar   # lo de dentro (con su sesión) no es parte del contrato
 
@@ -159,3 +159,44 @@ def test_contar_y_retirar_muestras_miran_lo_mismo():
     de_temas = str(contrato._muestras("m1", ["recibidos"]).compile(dialect=postgresql.dialect()))
     assert "tarjeta ->>" in todas and "eliminado_en IS NULL" in todas and "canales" not in todas
     assert "canales" in de_temas and "clave IN" in de_temas
+
+
+def test_reenviar_copia_quita_la_vieja_y_encola_la_de_hoy(monkeypatch):
+    """La programación del día corregida, de vuelta al grupo cuando la de la mañana ya no estaba (2026-12-16)."""
+    import asyncio
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace as NS
+
+    from rimay import contrato
+    from rimay import telegram as svc_telegram
+
+    m = NS(id=2631, autor_id=None, eliminado_en=None, canal_id=32, texto="PROGRAMACIÓN DEL DÍA", entidad="", acciones=[],
+           tarjeta={"estilo": "mensaje"}, telegram={"id": 7469})
+    canal = NS(id=32, archivado=False)
+
+    class _Sesion:
+        async def get(self, modelo, i):
+            return {2631: m, 32: canal}.get(i)
+
+    @asynccontextmanager
+    async def sesion():
+        yield _Sesion()
+
+    hechos = []
+
+    async def quitar(i):
+        hechos.append(("quitar", i))
+        return {"quitado": False}
+
+    async def encolar(op, c, i, datos):
+        hechos.append((op, c.id, i, datos["texto"], datos["adjuntos"]))
+
+    monkeypatch.setattr(contrato, "SesionRimay", sesion)
+    monkeypatch.setattr(svc_telegram, "lee_el_grupo", lambda: True)
+    monkeypatch.setattr(svc_telegram, "es_tema_publico", lambda c: True)
+    monkeypatch.setattr(svc_telegram, "quitar_copia", quitar)
+    monkeypatch.setattr(svc_telegram, "encolar", encolar)
+    adj = [{"nombre": "Programacion.png", "ruta": "/tmp/p.png"}]
+    assert asyncio.run(contrato.reenviar_copia(2631, adj))
+    assert hechos == [("quitar", 2631), ("sistema", 32, 2631, "PROGRAMACIÓN DEL DÍA", adj)]
+    assert not asyncio.run(contrato.reenviar_copia(999))     # no existe: nada

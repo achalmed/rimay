@@ -330,3 +330,29 @@ def test_los_archivos_del_aviso_no_responden_al_aviso(monkeypatch, tmp_path):
     asyncio.run(tg.difundir_sistema(_tema(), "📥 *NUEVO*", "entrada:3", [], {}, 77, [{"nombre": "O.pdf", "ruta": str(pdf)}]))
     doc = next(d for m, d in llamadas if m == "sendDocument")
     assert "reply_parameters" not in doc and doc["message_thread_id"] == 44
+
+
+def test_mover_sin_publicar_solo_retira_la_copia(monkeypatch):
+    """2026-12-16: la actividad de otro día deja el tema viejo sin hacer ruido; llega en su día."""
+    from rimay import control_bot
+
+    hechos = []
+
+    async def leer():
+        return {}
+
+    async def retirar(copias, destino=""):
+        hechos.append(("retirar", copias[0]["id"]))
+        return 1
+
+    async def difundir(*a):
+        hechos.append(("difundir",))
+        return True
+    monkeypatch.setattr(tg.config, "telegram_chat", "-100781")
+    monkeypatch.setattr(control_bot, "leer", leer)
+    monkeypatch.setattr(control_bot, "sale", lambda _a: True)
+    monkeypatch.setattr(tg, "retirar_copias", retirar)
+    monkeypatch.setattr(tg, "difundir_sistema", difundir)
+    assert asyncio.run(tg.mover_copia({"chat": "-100781", "id": 30}, _tema(id=6, nombre="Semana"), "x", "evento:4", [], {}, 9,
+                                      None, publicar=False)) is False
+    assert hechos == [("retirar", 30)]

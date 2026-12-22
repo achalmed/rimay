@@ -6,6 +6,29 @@ estado: activo
 
 ## [Unreleased]
 
+- **El chat reconoce el bloque `escrito`** (2026-12-21, prompt 08 de `03 escritura`): un escrito entero se pega en el Taller
+  de Yachay, «Nuevo trabajo» → «Con ayuda de la IA»; aquí solo se reconoce.
+
+- **El chat reconoce el bloque `revision-proyecto-de-ley`** (2026-12-21, prompt 36): `FORMATOS_PEGADO` lo lleva a
+  Proyectos de ley, donde se pega en «Revisar con IA» del proyecto; aquí solo se reconoce.
+
+- **`mover` sin publicar** (2026-12-16, Edison: la reunión del jueves llegó el miércoles al tema de la Semana). Un
+  cambio con `publicar` falso pasa el aviso a su tema en Qillqa y solo retira su copia del tema viejo del grupo; no la
+  publica en el nuevo (`mover_copia`). Qillqa lo pide para la actividad que no es de hoy: llega en su día.
+
+- **`reenviar_copia` en «conversaciones.v1»** (2026-12-16): vuelve a poner en el grupo la copia de un aviso del sistema,
+  con su texto de hoy y sus archivos, quitando antes la anterior si aún está. Lo usa «Volver a enviar la de hoy» de la
+  programación del día, cuando la de la mañana ya no estaba en el grupo («message to edit not found»).
+
+- **Un reinicio ya no deja en el grupo la copia de un aviso retirado** (2026-12-16): al reemplazar un aviso del sistema
+  (`chat.retirar`), el retiro de su copia en Telegram entra en la cola durable (`rimay_telegram_pendientes`, operación
+  «retiro») en la misma transacción que el `eliminado_en`, y `reanudar_pendientes` lo termina al arrancar; la copia que
+  sale queda marcada con `quitado_en`. Antes era solo una tarea de asyncio: el reinicio de la API de ese día dejó en el
+  grupo los avisos del OM-0020 y del OF-0309 con el PDF anterior a su corrección.
+
+- **El enlace de las piezas de prensa lleva a «Noticias»** (2026-12-16): `/prensa?ver=noticias`, el registro que
+  antes se llamaba «Piezas» en Qillqa (ahora «Piezas» son las del estudio).
+
 - **El Chat toma las superficies del mosaico** (2026-12-13, el lenguaje del Inicio de Qillqa): la lista de conversaciones
   lleva su franja con el título, el buscador y «Nuevo» (ahora un botón redondo con su nombre al pasar el cursor), la
   conversación elegida queda en tinta y la conversación abierta va en su ficha.

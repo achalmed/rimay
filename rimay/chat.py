@@ -718,12 +718,23 @@ async def avisos_de_flujo(sesion: AsyncSession, entidad: str, flujo: str) -> lis
 
 async def retirar(sesion: AsyncSession, mensajes: list[Mensaje], destino: str = "") -> int:
     """Retira avisos del sistema: eliminados aquí (no se listan; la web los quita en vivo) y, en segundo plano, en
-    Telegram (`destino`: el tema al que pasó, para la línea que queda allá si Telegram no deja borrar). Hace commit."""
+    Telegram (`destino`: el tema al que pasó, para la línea que queda allá si Telegram no deja borrar). Hace commit.
+
+    El retiro en Telegram se anota en la cola durable en la MISMA transacción que el `eliminado_en` (2026-12-16): un
+    reinicio de la API justo después dejaba el aviso retirado en Qillqa y su copia vieja, con el PDF anterior, en el grupo
+    (el OM-0020 y el OF-0309); ahora `telegram.reanudar_pendientes` lo termina al arrancar."""
     if not mensajes:
         return 0
     ahora = datetime.now(timezone.utc)
     for m in mensajes:
         m.eliminado_en = ahora
+    copias = [m for m in mensajes if (m.telegram or {}).get("id")]
+    retiros: list[tuple[int, int, dict]] = []
+    if copias:
+        from rimay import telegram as svc_telegram
+
+        if svc_telegram.activo():
+            retiros = await svc_telegram.anotar_retiros(sesion, copias, destino)
     await sesion.commit()
     por_canal: dict[int, list[int]] = {}
     for m in mensajes:
@@ -735,12 +746,10 @@ async def retirar(sesion: AsyncSession, mensajes: list[Mensaje], destino: str = 
         lectores = await lectores_de(sesion, c)
         for mid in ids:
             difusor.publicar(lectores, {"tipo": "mensaje_eliminado", "canal_id": cid, "mensaje_id": mid, "sistema": True})
-    copias = [dict(m.telegram) for m in mensajes if (m.telegram or {}).get("id")]
-    if copias:
+    if retiros:
         from rimay import telegram as svc_telegram
 
-        if svc_telegram.activo():
-            svc_telegram.en_segundo_plano(svc_telegram.retirar_copias(copias, destino))
+        svc_telegram.en_segundo_plano(svc_telegram.retirar_anotados(retiros))
     return len(mensajes)
 
 

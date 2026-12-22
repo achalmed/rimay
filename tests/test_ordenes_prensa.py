@@ -127,7 +127,7 @@ def test_piezas_usa_el_tema_como_filtro(registro, monkeypatch):
     assert [x["tipo"] for x in p.llamadas] == ["noticia_nacional"]
     assert "NOTICIAS NACIONALES" in r.texto and "Se aprueba el presupuesto" in r.texto
     assert [b.orden for b in r.botones] == ["/pieza 7"]
-    assert "/prensa?ver=piezas" in r.texto
+    assert "/prensa?ver=noticias" in r.texto
 
 
 def test_piezas_pendientes_en_notas_y_comunicados(registro, monkeypatch):

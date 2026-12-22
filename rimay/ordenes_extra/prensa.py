@@ -369,7 +369,7 @@ async def _responder_piezas(args: str, ctx: Contexto, *, clases_fijas: tuple[str
     ancho = f.ancho_de(p["id"] for p in piezas)
     filas = [f.fila(p["id"], f.corto(p.get("titular"), 90), _detalle_pieza(p, not una_clase), ancho) for p in piezas]
     return Respuesta(
-        f.armar(cabeza, "\n".join(filas), *extras, _enlace(ctx, "/prensa?ver=piezas", "Abrir las piezas en Qillqa"),
+        f.armar(cabeza, "\n".join(filas), *extras, _enlace(ctx, "/prensa?ver=noticias", "Abrir las noticias en Qillqa"),
                 f.pie("Toque una para ver su ficha; /pieza_estado 7 en trabajo le cambia el estado.")),
         botones=[Boton(f"Ver la {p['id']}", f"/pieza {p['id']}") for p in piezas[:POR_BOTONES]] + list(botones_extra))
 
@@ -523,7 +523,7 @@ async def _pieza(args: str, ctx: Contexto) -> Respuesta | str:
                 "\n".join(x for x in campos if x), f.seccion("Texto", [cuerpo]), cita,
                 f.seccion("Publicada en", _publicado_en(p.get("publicado_en"))),
                 f.seccion("Exportado a la Mediateca", [_linea_medio(m) for m in exportados]),
-                _enlace(ctx, "/prensa?ver=piezas", "Abrir las piezas en Qillqa"),
+                _enlace(ctx, "/prensa?ver=noticias", "Abrir las noticias en Qillqa"),
                 f.pie("/pieza_estado " + str(p["id"]) + " <estado> le cambia el estado (pide confirmación).")),
         botones=botones)
 

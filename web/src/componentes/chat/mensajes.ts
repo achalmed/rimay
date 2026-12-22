@@ -761,6 +761,8 @@ export const FORMATOS_PEGADO: Record<string, { modulo: string; registrable: bool
   'documento-recibido': { modulo: 'Mesa de Partes', registrable: 'con_pdf' },
   'registro-representacion': { modulo: 'Semana de representación', registrable: false },
   'proyecto-de-ley': { modulo: 'Proyectos de ley', registrable: false },
+  // La revisión con IA de un proyecto de ley (2026-12-21, prompt 36): se pega en «Revisar con IA» del proyecto; aquí, solo se reconoce.
+  'revision-proyecto-de-ley': { modulo: 'Proyectos de ley', registrable: false },
   'documento-administrativo': { modulo: 'Nuevo documento', registrable: false },
   // La moción de orden del día (2026-10-26, prompt 21 de 06 legislativo): se abre como moción nueva.
   'mocion': { modulo: 'Nueva moción', registrable: false },
@@ -779,6 +781,9 @@ export const FORMATOS_PEGADO: Record<string, { modulo: string; registrable: bool
   'estudio-de-obra': { modulo: 'Yachay', registrable: false },
   // La idea de ley (2026-11-15, prompt 31): se revisa y se guarda en Ideas de ley.
   'idea-de-ley': { modulo: 'Yachay › Ideas de ley', registrable: false },
+  'piezas-del-taller': { modulo: 'Yachay › Taller', registrable: false },
+  // Un escrito entero (2026-12-21, prompt 08 de 03 escritura): se pega en el Taller, «Nuevo trabajo» → «Con ayuda de la IA»; aquí, solo se reconoce.
+  'escrito': { modulo: 'Yachay › Taller', registrable: false },
   // El texto de una norma corregido del OCR (2026-11-15, prompt 32): se pega en la ficha de su norma; aquí, solo se reconoce.
   'texto-de-norma': { modulo: 'Yachay › Normas', registrable: false },
   // Las láminas desde el documento (2026-11-16, prompt 08 de presentaciones): se pegan en la presentación de su escrito.

@@ -200,7 +200,8 @@ async def mover(cambios: list[dict]) -> int:
     el mensaje anterior debería retirarse y reemplazarse por la versión vigente»): una actividad que cambió de tipo (de la
     Agenda al Pleno) lleva su aviso y sus recordatorios a su tema, como un pósit que cambia de columna. El mensaje es el
     mismo (sus reacciones y su hilo lo siguen); en Telegram, su copia sale del tema viejo y aparece en el nuevo con sus
-    archivos. → cuántos se movieron."""
+    archivos. Con `publicar` falso (2026-12-16, la actividad de otro día), la copia solo sale del tema viejo: en Qillqa el
+    aviso pasa a su tema y en el grupo llega en su día. → cuántos se movieron."""
     movidos = 0
     async with SesionRimay() as sesion:
         for cambio in cambios or []:
@@ -225,7 +226,7 @@ async def mover(cambios: list[dict]) -> int:
             if svc_telegram.activo():
                 svc_telegram.en_segundo_plano(svc_telegram.mover_copia(copia, nuevo, m.texto or "", m.entidad or "",
                                                                         list(m.acciones or []), dict(m.tarjeta or {}), m.id,
-                                                                        cambio.get("adjuntos")))
+                                                                        cambio.get("adjuntos"), cambio.get("publicar", True)))
     return movidos
 
 
@@ -335,6 +336,28 @@ async def quitar_copia(mensaje_id: int) -> dict:
     from rimay import telegram as svc_telegram
 
     return await svc_telegram.quitar_copia(int(mensaje_id))
+
+
+async def reenviar_copia(mensaje_id: int, adjuntos: list[dict] | None = None) -> bool:
+    """Vuelve a poner en el grupo de Telegram la copia del aviso del SISTEMA `mensaje_id`, con su texto de hoy y
+    `adjuntos` (2026-12-16, Edison: la programación del día corregida, cuando la de la mañana ya no estaba en el grupo
+    y Telegram respondía «message to edit not found» al ponerla al día). Primero quita la copia anterior si aún existe,
+    para no dejar dos; el aviso de Qillqa no cambia. Pasa por la cola durable, como al publicar. → si se encoló."""
+    from rimay import telegram as svc_telegram
+
+    async with SesionRimay() as sesion:
+        m = await sesion.get(Mensaje, int(mensaje_id))
+        if m is None or m.autor_id is not None or m.eliminado_en is not None:
+            return False
+        c = await sesion.get(Canal, m.canal_id)
+        if c is None or c.archivado or not (svc_telegram.lee_el_grupo() and svc_telegram.es_tema_publico(c)):
+            return False
+        datos = {"texto": m.texto or "", "entidad": m.entidad or "", "acciones": list(m.acciones or []),
+                 "tarjeta": dict(m.tarjeta or {}), "adjuntos": list(adjuntos or [])}
+    if (m.telegram or {}).get("id"):
+        await svc_telegram.quitar_copia(int(mensaje_id))   # si Telegram ya la había perdido, no hay nada que quitar
+    await svc_telegram.encolar("sistema", c, int(mensaje_id), datos)
+    return True
 
 
 def ficha_copia(entidad: str, mensaje_id: int, canal_id: int, tema: str, copia: dict, creado_en) -> dict:
@@ -543,6 +566,8 @@ CONVERSACIONES_V1 = _Superficie("conversaciones.v1", ("canal", "del_sistema", "p
                                                        "ingreso_telegram",
                                                        # Las copias del grupo, desde la ficha del registro (2026-12-07).
                                                        "quitar_copia", "copias_telegram",
+                                                       # Volver a poner un aviso en el grupo (2026-12-16).
+                                                       "reenviar_copia",
                                                        "retirar_muestras", "contar_muestras", "temas",
                                                        # El centro de control del bot (2026-11-14).
                                                        "bot_estado", "bot_comprobar", "bot_pausar", "bot_ordenes",

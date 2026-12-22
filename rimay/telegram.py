@@ -1933,7 +1933,7 @@ async def reemplazar_adjuntos(copia: dict, adjuntos: list[dict], mensaje_id: int
 
 
 async def mover_copia(copia: dict, canal, texto: str, entidad: str, acciones: list[dict], tarjeta: dict, mensaje_id: int,
-                      adjuntos: list[dict] | None = None) -> bool:
+                      adjuntos: list[dict] | None = None, publicar: bool = True) -> bool:
     """El aviso pasó de tema en Qillqa: su copia sale del tema viejo y se publica en el nuevo, con sus archivos: los que
     manda quien lo mueve (`adjuntos`, los vigentes de la cosa) o, sin ellos, los de la copia.
     Un aviso que nunca estuvo en ESTE grupo (de antes del bot, o del grupo de prueba) no se publica al moverlo
@@ -1945,8 +1945,8 @@ async def mover_copia(copia: dict, canal, texto: str, entidad: str, acciones: li
     if not control_bot.sale(await control_bot.leer()):
         return False   # sin salida (2026-11-21): la copia vieja se deja donde está
     await retirar_copias([copia], getattr(canal, "nombre", "") or "")
-    if not es_tema_publico(canal):
-        return False
+    if not publicar or not es_tema_publico(canal):
+        return False   # sin `publicar` (2026-12-16): de otro día, llega en su día, no hoy
     return await difundir_sistema(canal, texto, entidad, acciones, tarjeta, mensaje_id,
                                   list(adjuntos if adjuntos is not None else copia.get("fuente") or []))
 
@@ -2586,7 +2586,7 @@ def en_segundo_plano(corrutina) -> None:
 
 # --- Las copias que publican, en una cola que sobrevive al reinicio (2026-11-12, hueco I) -------------------------------
 # Antes cada copia era solo una tarea de asyncio: si la API se reiniciaba con envíos en curso, se perdían.
-DURABLES = ("persona", "sistema")
+DURABLES = ("persona", "sistema", "retiro")
 MAX_INTENTOS_COPIA = 3
 VIGENCIA_H = 24
 _ARRANQUE = datetime.now(timezone.utc)
@@ -2630,7 +2630,9 @@ async def _copia_al_grupo(pid: int | None, operacion: str, canal, mensaje_id: in
     intento más, para el próximo arranque. Si la API se apaga a mitad (la tarea se cancela), queda tal cual."""
     ok = False
     try:
-        if operacion == "persona":
+        if operacion == "retiro":
+            ok = await _retirar_anotada(mensaje_id, datos)
+        elif operacion == "persona":
             ok = await reenviar_al_grupo(canal, str(datos.get("texto") or ""), str(datos.get("usuario") or ""),
                                          list(datos.get("archivos") or []), mensaje_id)
         else:
@@ -2664,7 +2666,21 @@ async def _cerrar_pendiente(pid: int, salio: bool) -> None:
 def que_hacer_con(p, mensaje, canal, ahora: datetime) -> str:
     """Qué hace el arranque con una copia pendiente: «reintentar», o por qué sale de la cola sin enviarse: «enviada» (el
     mensaje ya anota su copia: no se repite), «vencida» (más de `VIGENCIA_H` horas o `MAX_INTENTOS_COPIA` intentos), «sin_mensaje»
-    (se borró o se eliminó) o «sin_canal» (no existe o se archivó). Pura."""
+    (se borró o se eliminó) o «sin_canal» (no existe o se archivó). Pura.
+
+    Un «retiro» (la copia de un aviso que se retiró en Qillqa, 2026-12-16) se reintenta mientras el aviso siga retirado y
+    su copia no se haya quitado: «hecha» si ya se quitó, «restaurado» si el aviso volvió (deshacer un vaciado)."""
+    if getattr(p, "operacion", "") == "retiro":
+        if mensaje is None:
+            return "sin_mensaje"
+        if not getattr(mensaje, "eliminado_en", None):
+            return "restaurado"
+        if (getattr(mensaje, "telegram", None) or {}).get("quitado_en"):
+            return "hecha"
+        creado = p.creado_en if p.creado_en.tzinfo else p.creado_en.replace(tzinfo=timezone.utc)
+        if p.intentos >= MAX_INTENTOS_COPIA or (ahora - creado).total_seconds() > VIGENCIA_H * 3600:
+            return "vencida"
+        return "reintentar"
     if mensaje is None or getattr(mensaje, "eliminado_en", None):
         return "sin_mensaje"
     if (getattr(mensaje, "telegram", None) or {}).get("id"):
@@ -2675,6 +2691,60 @@ def que_hacer_con(p, mensaje, canal, ahora: datetime) -> str:
     if canal is None or getattr(canal, "archivado", False):
         return "sin_canal"
     return "reintentar"
+
+
+async def anotar_retiros(sesion, mensajes: list, destino: str = "") -> list[tuple[int, int, dict]]:
+    """Anota en la cola durable el retiro de la copia de cada aviso, en la sesión de quien lo retira (sin commit: entra
+    con el `eliminado_en`, o no entra). → [(id de la cola, id del mensaje, datos)] para `retirar_anotados`."""
+    from rimay.modelos import CopiaPendiente
+
+    filas = []
+    for m in mensajes:
+        copia = dict(m.telegram or {})
+        if not copia.get("id") or str(copia.get("chat")) != str(config.telegram_chat or ""):
+            continue
+        p = CopiaPendiente(operacion="retiro", mensaje_id=int(m.id), canal_id=int(m.canal_id),
+                           datos={"copia": copia, "destino": destino or ""})
+        sesion.add(p)
+        filas.append(p)
+    if filas:
+        await sesion.flush()
+    return [(int(p.id), int(p.mensaje_id), dict(p.datos)) for p in filas]
+
+
+async def retirar_anotados(retiros: list[tuple[int, int, dict]]) -> int:
+    """Hace los retiros anotados por `anotar_retiros`, uno a uno; cada uno deja la cola solo si la copia salió del
+    grupo. → cuántos salieron."""
+    hechos = 0
+    for pid, mid, datos in retiros:
+        hechos += int(await _copia_al_grupo(pid, "retiro", None, mid, datos))
+    return hechos
+
+
+async def _retirar_anotada(mensaje_id: int, datos: dict) -> bool:
+    """Saca del grupo la copia anotada de un aviso retirado y la marca con `quitado_en` en el mensaje (así el arranque no
+    la repite). Verdadero si ya no queda como aviso allá: borrada, reducida a una línea o nada que quitar."""
+    from sqlalchemy import update
+
+    from rimay.db import SesionRimay
+    from rimay.modelos import Mensaje
+
+    copia = dict(datos.get("copia") or {})
+    if not copia.get("id") or str(copia.get("chat")) != str(config.telegram_chat or ""):
+        return True
+    destino = str(datos.get("destino") or "")
+    async with _CANDADO_ENVIO:
+        borrada, reducida, _ = await _sacar_del_grupo(copia, f"↪️ Pasó a «{destino}»." if destino else "↪️ Ya no está vigente.")
+        await asyncio.sleep(0.4)
+    if not (borrada or reducida):
+        return False
+    try:
+        async with SesionRimay() as sesion:
+            await sesion.execute(update(Mensaje).where(Mensaje.id == int(mensaje_id)).values(telegram=con_quitado(copia)))
+            await sesion.commit()
+    except Exception:  # noqa: BLE001 — la copia ya salió; sin la marca, el arranque solo la intentaría otra vez
+        log.warning("Telegram: no se pudo marcar como quitada la copia del mensaje %s.", mensaje_id, exc_info=True)
+    return True
 
 
 async def reanudar_pendientes() -> dict[str, int]:
